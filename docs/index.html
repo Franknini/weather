@@ -123,7 +123,7 @@ const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const COUNTIES=[["10017","基隆市",25.13,121.74],["63","臺北市",25.04,121.56],["65","新北市",25.01,121.47],["68","桃園市",24.99,121.30],["10018","新竹市",24.81,120.97],["10004","新竹縣",24.83,121.01],["10005","苗栗縣",24.56,120.82],["66","臺中市",24.14,120.68],["10007","彰化縣",24.08,120.54],["10008","南投縣",23.96,120.97],["10009","雲林縣",23.71,120.43],["10020","嘉義市",23.48,120.45],["10010","嘉義縣",23.46,120.33],["67","臺南市",22.99,120.21],["64","高雄市",22.63,120.30],["10013","屏東縣",22.68,120.49],["10002","宜蘭縣",24.70,121.74],["10015","花蓮縣",23.99,121.60],["10014","臺東縣",22.76,121.14],["10016","澎湖縣",23.57,119.58],["09020","金門縣",24.43,118.32],["09007","連江縣",26.16,119.95]];
-const DEFAULT_PLACE={name:"臺中市南區",lat:24.11708,lon:120.66361,countyId:"66",townId:"6600300"};
+const DEFAULT_PLACE={name:"臺中市南區",lat:24.11708,lon:120.66361,countyId:"66",townId:"6600300",countryCode:"TW",countryName:"臺灣"};
 let savedPlaces,pageIndex,selectedDay=0,scrubHour=null,deleteArmed=false;
 try{savedPlaces=JSON.parse(localStorage.getItem("wx.places")||"null")||[DEFAULT_PLACE]}catch(e){savedPlaces=[DEFAULT_PLACE]}
 if(!Array.isArray(savedPlaces)||!savedPlaces.length)savedPlaces=[DEFAULT_PLACE];
@@ -197,11 +197,11 @@ async function matchTaiwan(text){
   const t=norm(text),list=await towns();
   for(const c of COUNTIES){if(t.includes(norm(c[1]))){
     const town=list.find(x=>x.countyId===c[0]&&t.includes(norm(x.name)));
-    return town?{name:c[1]+town.name,lat:c[2],lon:c[3],countyId:c[0],townId:town.townId}
-               :{name:c[1],lat:c[2],lon:c[3],countyId:c[0],townId:null};}}
+    return town?{name:c[1]+town.name,lat:c[2],lon:c[3],countyId:c[0],townId:town.townId,countryCode:"TW",countryName:"臺灣"}
+               :{name:c[1],lat:c[2],lon:c[3],countyId:c[0],townId:null,countryCode:"TW",countryName:"臺灣"};}}
   const town=list.find(x=>t===norm(x.name));
   if(town){const c=COUNTIES.find(x=>x[0]===town.countyId);
-    if(c)return{name:c[1]+town.name,lat:c[2],lon:c[3],countyId:c[0],townId:town.townId}}
+    if(c)return{name:c[1]+town.name,lat:c[2],lon:c[3],countyId:c[0],townId:town.townId,countryCode:"TW",countryName:"臺灣"}}
   return null;
 }
 function dateLabel(off){const d=new Date();d.setDate(d.getDate()+off);return (d.getMonth()+1)+"/"+d.getDate()}
@@ -254,9 +254,77 @@ async function fetchAqi(place){
   try{const o=await fetchJson(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${place.lat}&longitude=${place.lon}&current=us_aqi,pm2_5&timezone=auto`);
     return o.current&&o.current.us_aqi!=null?Math.max(0,Math.round(o.current.us_aqi)):-1}catch(e){return-1}
 }
-async function fetchWarnings(place){
+// ---------- country of the selected place (quake/typhoon show only this country) ----------
+// code:[中文名, USGS place 英文國名別名, [minLat,maxLat,minLon,maxLon], 最小規模]
+const COUNTRY_QUAKES={
+TW:["臺灣",["taiwan"],[21,26.5,118,123],3.5],
+JP:["日本",["japan"],[24,46,122,146],4],
+KR:["韓國",["south korea"],[33,39.5,124,132],3.5],
+KP:["北韓",["north korea"],[37,43.5,124,131],3.5],
+CN:["中國",["china"],[18,54,73,135],4],
+HK:["香港",["hong kong"],[22,22.6,113.8,114.5],3],
+MO:["澳門",["macau","macao"],[22,22.3,113.4,113.7],3],
+PH:["菲律賓",["philippines"],[4,22,116,127],4.5],
+VN:["越南",["vietnam"],[8,24,102,110],3.5],
+TH:["泰國",["thailand"],[5,21,97,106],3.5],
+MY:["馬來西亞",["malaysia"],[0,8,99,120],3.5],
+SG:["新加坡",["singapore"],[1.1,1.6,103.4,104.2],3],
+ID:["印尼",["indonesia"],[-11,6,95,141],4.5],
+MM:["緬甸",["myanmar","burma"],[9,29,92,102],4],
+KH:["柬埔寨",["cambodia"],[10,15,102,108],3.5],
+LA:["寮國",["laos"],[13,23,100,108],3.5],
+IN:["印度",["india"],[6,36,68,98],4],
+NP:["尼泊爾",["nepal"],[26,31,80,89],4],
+AU:["澳洲",["australia"],[-44,-10,112,154],4],
+NZ:["紐西蘭",["new zealand"],[-47,-33,166,179],4],
+US:["美國",["united states","alabama","alaska","arizona","arkansas","california","colorado","connecticut","delaware","florida","georgia","hawaii","idaho","illinois","indiana","iowa","kansas","kentucky","louisiana","maine","maryland","massachusetts","michigan","minnesota","mississippi","missouri","montana","nebraska","nevada","new hampshire","new jersey","new mexico","new york","north carolina","north dakota","ohio","oklahoma","oregon","pennsylvania","rhode island","south carolina","south dakota","tennessee","texas","utah","vermont","virginia","washington","west virginia","wisconsin","wyoming","puerto rico","guam"],[18,72,-172,-66],4],
+CA:["加拿大",["canada"],[41,84,-141,-52],4],
+MX:["墨西哥",["mexico"],[14,33,-118,-86],4.5],
+GB:["英國",["united kingdom","england","scotland","wales"],[49,59,-8,2],3],
+FR:["法國",["france"],[41,51,-5,10],3.5],
+DE:["德國",["germany"],[47,55,5,16],3.5],
+IT:["義大利",["italy"],[35,47,6,19],3.5],
+ES:["西班牙",["spain"],[35,44,-10,4],3.5],
+PT:["葡萄牙",["portugal"],[36,42,-10,-6],3.5],
+GR:["希臘",["greece"],[34,42,19,30],4],
+TR:["土耳其",["turkey","türkiye"],[35,43,25,45],4],
+RU:["俄羅斯",["russia"],[41,82,19,180],4.5],
+IS:["冰島",["iceland"],[63,67,-25,-11],3.5],
+CL:["智利",["chile"],[-56,-17,-76,-66],4.5],
+PE:["秘魯",["peru"],[-19,0,-82,-68],4.5],
+AR:["阿根廷",["argentina"],[-55,-21,-74,-53],4.5],
+BR:["巴西",["brazil"],[-34,6,-74,-34],4]};
+const countryCache={};
+async function resolveCountry(place){
+  let code=(place.countryCode||"").toUpperCase();
+  if(!code&&place.countyId)code="TW";
+  if(!code){
+    const key=place.lat.toFixed(3)+","+place.lon.toFixed(3);
+    if(countryCache[key])code=countryCache[key].code;
+    else{
+      try{const o=await fetchJson(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${place.lat}&lon=${place.lon}&zoom=10&accept-language=zh-TW`);
+        const addr=o.address||{};
+        code=(addr.country_code||"").toUpperCase();
+        if(code)countryCache[key]={code,name:addr.country||""};
+      }catch(e){/* unknown country: quake/typhoon stay hidden */}
+    }
+    if(code){place.countryCode=code;
+      if(!place.countryName&&countryCache[key])place.countryName=countryCache[key].name;
+      persist()}
+  }
+  if(!code)return{code:"",name:""};
+  const name=place.countryName||(COUNTRY_QUAKES[code]?COUNTRY_QUAKES[code][0]:code);
+  return{code,name};
+}
+function quakeInCountry(feature,code){
+  const info=COUNTRY_QUAKES[code];if(!info)return false;
+  const placeText=String((feature.properties||{}).place||"").toLowerCase();
+  return info[1].some(alias=>new RegExp("(^|[^a-z])"+alias.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"([^a-z]|$)").test(placeText));
+}
+async function fetchWarnings(place,country){
+  // 特報與颱風警報來源只有中央氣象署：只顯示臺灣，其他國家隱藏
+  if(!country||country.code!=="TW")return{warnings:[],typhoon:""};
   const county=(COUNTIES.find(c=>norm(place.name).includes(norm(c[1])))||[])[1];
-  if(!place.countyId&&!county)return{warnings:[],typhoon:""};
   try{const{WarnContent,WarnContent_TyWarn}=await loadCwaScript("warn/Warning_Content.js",["WarnContent","WarnContent_TyWarn"]);
     const out=[];let typhoon="";const now=Date.now();
     for(const k in WarnContent||{}){const c=WarnContent[k].C;if(!c)continue;
@@ -275,11 +343,16 @@ async function fetchWarnings(place){
     return{warnings:out,typhoon};
   }catch(e){return{warnings:[],typhoon:""}}
 }
-async function fetchQuakes(place){
-  if(!place.countyId)return[];
+async function fetchQuakes(place,country){
+  // 只顯示目前地區所在國家的地震：依該國範圍向 USGS 查詢，再以事件國名篩選，
+  // 避免框到鄰國事件（如臺灣頁出現福建、日本頁出現韓國）。無該國範圍資料就隱藏。
+  const info=country&&COUNTRY_QUAKES[country.code];
+  if(!info)return[];
+  const[minLat,maxLat,minLon,maxLon]=info[2];
   try{const start=new Date(Date.now()-7*864e5).toISOString().slice(0,10);
-    const o=await fetchJson(`https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=${start}&minlatitude=21&maxlatitude=26.5&minlongitude=118&maxlongitude=123&minmagnitude=3.5&orderby=time&limit=15`);
-    return(o.features||[]).slice(0,3).map(f=>{const[lon,lat,depth]=f.geometry.coordinates;
+    const o=await fetchJson(`https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=${start}&minlatitude=${minLat}&maxlatitude=${maxLat}&minlongitude=${minLon}&maxlongitude=${maxLon}&minmagnitude=${info[3]}&orderby=time&limit=100`);
+    return(o.features||[]).filter(f=>f.properties&&f.properties.mag!=null&&quakeInCountry(f,country.code))
+      .slice(0,3).map(f=>{const[lon,lat,depth]=f.geometry.coordinates;
       return{mag:f.properties.mag,place:f.properties.place,time:f.properties.time,depth:depth||0,
         dist:Math.round(111*Math.hypot(place.lat-lat,(place.lon-lon)*Math.cos(place.lat*Math.PI/180)))}});
   }catch(e){return[]}
@@ -355,9 +428,10 @@ function wttrData(place,wttr){
   return{today,tomorrow:wttr.dayWeather(1,1),curTemp,feels:parseInt(cur.FeelsLikeC,10)||curTemp,week:[],source:"wttr.in"};
 }
 async function fetchWeather(place){
+  const country=await resolveCountry(place);
   const[wttr,om,aqi,warn,quakes]=await Promise.all([
     fetchJson(`https://wttr.in/${place.lat},${place.lon}?format=j1&lang=en`).then(r=>new Wttr(r)).catch(()=>null),
-    fetchOpenMeteo(place),fetchAqi(place),fetchWarnings(place),fetchQuakes(place)]);
+    fetchOpenMeteo(place),fetchAqi(place),fetchWarnings(place,country),fetchQuakes(place,country)]);
   let base;
   if(place.countyId&&place.townId){try{base=await fetchCwa(place,wttr)}catch(e){base=wttrData(place,wttr)}}
   else base=wttrData(place,wttr);
@@ -391,6 +465,7 @@ async function fetchWeather(place){
   const[sr,ss]=wttr?wttr.sun(0):[-1,-1];const[sr2,ss2]=wttr?wttr.sun(1):[-1,-1];
   let windDir=-1;try{windDir=parseInt(wttr.root.current_condition[0].winddirDegree,10)}catch(e){}
   return{...base,week,aqi,uv,uvMax,warnings:warn.warnings,typhoon:warn.typhoon,quakes,
+    countryCode:country.code,countryName:country.name,
     sunrise:sr,sunset:ss,sunrise2:sr2,sunset2:ss2,windDir,fetchedAt:Date.now(),
     radar:!!place.countyId,source:base.source+(popSource?"＋"+popSource:"")+(aqi>=0?"＋空氣品質":"")};
 }
@@ -539,7 +614,7 @@ function render(){
   let head=`<div class="dots">${dots}</div>${btns}`;
   if(isGps&&(gpsState==="denied"||gpsState==="error"||gpsState==="loading"||!gpsPlace)){
     const txt=gpsState==="loading"?"定位中…":gpsState==="denied"?"定位權限被拒絕，請到 iPhone 設定開啟 Safari 定位權限，或左右滑到其他地區。":"無法取得定位，請確認定位服務已開啟。";
-    app.innerHTML=head+`<div class="place"><span class="pin gps">${icon("locate","#e07b24")}</span><div><h1>定位</h1><div class="country">臺灣</div></div><span class="gpsbadge">定位</span></div>
+    app.innerHTML=head+`<div class="place"><span class="pin gps">${icon("locate","#e07b24")}</span><div><h1>定位</h1><div class="country"></div></div><span class="gpsbadge">定位</span></div>
     <div class="msg">${txt}<br><button id="relocate">重新定位</button></div>`;
     bindHead();return;
   }
@@ -557,7 +632,7 @@ function render(){
   if(d.uv>=0){const c=bandColor(d.uv,UV_BANDS);pills.push(`<span class="aqipill" style="border-color:${c};background:${c}26">${icon("sun",c)}UV <b>${d.uv}</b>${d.uvMax>d.uv?`<span>最高${d.uvMax}</span>`:""}</span>`)}
   const weekLo=Math.min(...d.week.map(w=>w.low)),weekHi=Math.max(...d.week.map(w=>w.high));
   const wpct=v=>clamp((v-weekLo)/Math.max(1,weekHi-weekLo)*100,0,100);
-  const quakeHtml=(d.quakes&&d.quakes.length)||d.typhoon?`<section class="panel"><div class="ptitle"><h2>${icon("activity","#ff8a5c")} 地震・颱風</h2><span class="hint">${d.typhoon?"中央氣象署":"USGS"}</span></div>
+  const quakeHtml=(d.quakes&&d.quakes.length)||d.typhoon?`<section class="panel"><div class="ptitle"><h2>${icon("activity","#ff8a5c")} 地震・颱風</h2><span class="hint">${d.countryName?esc(d.countryName)+"・":""}${d.typhoon?"中央氣象署":"USGS"}</span></div>
     ${d.typhoon?`<div class="quake"><div class="ql">🌀 ${esc(d.typhoon)}</div></div>`:""}
     ${(d.quakes||[]).map(q=>{const t=new Date(q.time);const ago=Math.floor((Date.now()-q.time)/864e5);
       return`<div class="quake"><div class="mag"><small>規模</small><b>${q.mag.toFixed(1)}</b></div>
@@ -565,7 +640,7 @@ function render(){
     </section>`:"";
   app.innerHTML=head+`
   <div class="place"><span class="pin ${isGps?"gps":""}">${icon(isGps?"locate":"pin",isGps?"#e07b24":"#5aa9e6")}</span>
-    <div><h1>${esc(place.name)}</h1><div class="country">${place.countyId?"臺灣":""}</div></div>
+    <div><h1>${esc(place.name)}</h1><div class="country">${esc(d.countryName||place.countryName||(place.countyId?"臺灣":""))}</div></div>
     ${isGps?'<span class="gpsbadge">定位</span>':""}</div>
   ${warnHtml}
   <div class="cards">${cardHtml(d.today,0,d.curTemp,scaleLo,scaleHi,phase)}${cardHtml(d.tomorrow,1,d.curTemp,scaleLo,scaleHi,"DAY")}</div>
@@ -631,18 +706,24 @@ async function reverseGeocode(lat,lon){
   try{const o=await fetchJson(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&accept-language=zh-TW`);
     const addr=o.address||{};const district=addr.suburb||addr.city_district||addr.town;
     const county=addr.city||addr.county;
+    const cc=(addr.country_code||"").toUpperCase();
     let tw=null;
-    if(district&&county)tw=await matchTaiwan(county+district);
-    if(!tw)tw=await matchTaiwan(o.display_name||"");
+    if(!cc||cc==="TW"){
+      if(district&&county)tw=await matchTaiwan(county+district);
+      if(!tw)tw=await matchTaiwan(o.display_name||"");
+    }
     if(tw)return{...tw,lat,lon,gps:true};
     const city=county||addr.town||(o.display_name||"定位").split(",")[0];
-    return{name:district&&district!==city?city+district:city,lat,lon,countyId:null,townId:null,gps:true};
+    return{name:district&&district!==city?city+district:city,lat,lon,countyId:null,townId:null,gps:true,
+      countryCode:cc||null,countryName:addr.country||null};
   }catch(e){
     const o=await fetchJson(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`);
     const county=o.principalSubdivision||o.city||"",district=o.locality||"";
-    let tw=null;if(county&&district)tw=await matchTaiwan(county+district);
+    const cc=(o.countryCode||"").toUpperCase();
+    let tw=null;if((!cc||cc==="TW")&&county&&district)tw=await matchTaiwan(county+district);
     if(tw)return{...tw,lat,lon,gps:true};
-    return{name:(county+district)||"定位",lat,lon,countyId:null,townId:null,gps:true};
+    return{name:(county+district)||"定位",lat,lon,countyId:null,townId:null,gps:true,
+      countryCode:cc||null,countryName:o.countryName||null};
   }
 }
 function locate(force){
@@ -661,16 +742,18 @@ async function doSearch(){
   const q=$("#q").value.trim();if(!q)return;
   const box=$("#results");box.innerHTML='<div class="msg" style="padding:20px">搜尋中…</div>';
   const results=[];const tw=await matchTaiwan(q);if(tw)results.push(tw);
-  try{const arr=await fetchJson("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=zh-TW&q="+encodeURIComponent(q));
+  try{const arr=await fetchJson("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&addressdetails=1&accept-language=zh-TW&q="+encodeURIComponent(q));
     for(const o of arr){const display=o.display_name||"";const short=display.split(",").slice(0,2).join("").trim()||q;
-      const m=await matchTaiwan(display);
-      const p={name:m?m.name:short,lat:parseFloat(o.lat),lon:parseFloat(o.lon),countyId:m?m.countyId:null,townId:m?m.townId:null};
+      const addr=o.address||{};const cc=(addr.country_code||"").toUpperCase();
+      const m=(!cc||cc==="TW")?await matchTaiwan(display):null;
+      const p={name:m?m.name:short,lat:parseFloat(o.lat),lon:parseFloat(o.lon),countyId:m?m.countyId:null,townId:m?m.townId:null,
+        countryCode:m?"TW":(cc||null),countryName:m?"臺灣":(addr.country||null)};
       const idx=results.findIndex(r=>r.name===p.name);
       if(idx>=0){results[idx]={...results[idx],lat:p.lat,lon:p.lon}}
       else if(!results.some(r=>Math.abs(r.lat-p.lat)<.02&&Math.abs(r.lon-p.lon)<.02))results.push(p)}}
   catch(e){/* Taiwan match still usable offline of Nominatim */}
   if(!results.length){box.innerHTML='<div class="msg" style="padding:20px">找不到這個地區，換個寫法試試（例如：臺中市西區）</div>';return}
-  box.innerHTML=results.slice(0,10).map((p,i)=>`<button class="result" data-i="${i}">${esc(p.name)}<small>${p.countyId?"臺灣":"國外"}</small></button>`).join("");
+  box.innerHTML=results.slice(0,10).map((p,i)=>`<button class="result" data-i="${i}">${esc(p.name)}<small>${esc(p.countryName||(p.countyId?"臺灣":"國外"))}</small></button>`).join("");
   box.querySelectorAll(".result").forEach(el=>el.addEventListener("click",()=>{
     const p=results[parseInt(el.dataset.i,10)];
     if(savedPlaces.length>=10){toast("最多 10 個地區");return}
