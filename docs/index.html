@@ -258,7 +258,7 @@ async function fetchAqi(place){
 // code:[中文名, USGS place 英文國名別名, [minLat,maxLat,minLon,maxLon], 最小規模]
 const COUNTRY_QUAKES={
 TW:["臺灣",["taiwan"],[21,26.5,118,123],3.5],
-JP:["日本",["japan"],[24,46,122,146],4],
+JP:["日本",["japan","honshu","hokkaido","kyushu","shikoku","okinawa","ryukyu"],[24,46,122,146],4],
 KR:["韓國",["south korea"],[33,39.5,124,132],3.5],
 KP:["北韓",["north korea"],[37,43.5,124,131],3.5],
 CN:["中國",["china"],[18,54,73,135],4],
@@ -318,8 +318,26 @@ async function resolveCountry(place){
 }
 function quakeInCountry(feature,code){
   const info=COUNTRY_QUAKES[code];if(!info)return false;
-  const placeText=String((feature.properties||{}).place||"").toLowerCase();
-  return info[1].some(alias=>new RegExp("(^|[^a-z])"+alias.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"([^a-z]|$)").test(placeText));
+  const p=feature.properties||{};
+  const placeText=String(p.place||p.flynn_region||"").toLowerCase();
+  if(info[1].some(alias=>new RegExp("(^|[^a-z])"+alias.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"([^a-z]|$)").test(placeText)))return true;
+  // place 沒寫國名時用座標判定：臺灣本島與近海範圍（避開福建沿岸與琉球群島）；
+  // 新加坡框本身極小，座標落入即算。其餘國家框會框到鄰國，仍以國名為準不混鄰國。
+  const c=(feature.geometry&&feature.geometry.coordinates)||[];
+  const lon=p.lon!=null?p.lon:c[0],lat=p.lat!=null?p.lat:c[1];
+  if(lat==null||lon==null)return false;
+  if(code==="TW")return lat>=21.5&&lat<=25.6&&lon>=119.3&&lon<=122.6;
+  if(code==="SG"){const[a,b,d,e]=info[2];return lat>=a&&lat<=b&&lon>=d&&lon<=e}
+  return false;
+}
+function quakeDist(place,lat,lon){return Math.round(111*Math.hypot(place.lat-lat,(place.lon-lon)*Math.cos(place.lat*Math.PI/180)))}
+function selectQuakes(list){
+  // 與 Muse 版相同篩選：7 天內規模≥4 或最大震度≥3，加上 24 小時內最新一筆，最多 3 筆
+  const now=Date.now(),sorted=[...list].sort((a,b)=>b.time-a.time);
+  const picked=sorted.filter(q=>now-q.time<=7*864e5&&(q.mag>=4||(q.intensity||0)>=3));
+  const latest=sorted.find(q=>now-q.time<=864e5);
+  if(latest&&!picked.includes(latest))picked.unshift(latest);
+  return picked.sort((a,b)=>b.time-a.time).slice(0,3);
 }
 async function fetchWarnings(place,country){
   // 特報與颱風警報來源只有中央氣象署：只顯示臺灣，其他國家隱藏
@@ -343,18 +361,36 @@ async function fetchWarnings(place,country){
     return{warnings:out,typhoon};
   }catch(e){return{warnings:[],typhoon:""}}
 }
+async function fetchTaiwanQuakes(place){
+  // 臺灣改用中央氣象署地震報告（ExpTech 轉載、免金鑰）：USGS 對美國外規模 4.5 以下
+  // 收錄不完整，氣象署的 M3.5–3.7 有感地震 USGS 根本沒有，篩選再放寬也顯示不出來。
+  try{const list=await fetchJson("https://api.core.exptech.dev/api/v2/eq/report?limit=20");
+    if(Array.isArray(list)&&list.length)return selectQuakes(list.filter(r=>r&&r.mag!=null&&r.time)
+      .map(r=>({mag:r.mag,place:String(r.loc||"臺灣").replace(/\s+/g," "),time:r.time,depth:r.depth||0,
+        intensity:r.int||0,dist:quakeDist(place,r.lat,r.lon),source:"中央氣象署"})));
+  }catch(e){/* 落到下方 USGS/EMSC 備援 */}
+  return null;
+}
 async function fetchQuakes(place,country){
-  // 只顯示目前地區所在國家的地震：依該國範圍向 USGS 查詢，再以事件國名篩選，
-  // 避免框到鄰國事件（如臺灣頁出現福建、日本頁出現韓國）。無該國範圍資料就隱藏。
+  // 只顯示目前地區所在國家的地震，避免框到鄰國事件（如臺灣頁出現福建、日本頁出現韓國）。
   const info=country&&COUNTRY_QUAKES[country.code];
   if(!info)return[];
+  if(country.code==="TW"){const tw=await fetchTaiwanQuakes(place);if(tw)return tw}
   const[minLat,maxLat,minLon,maxLon]=info[2];
-  try{const start=new Date(Date.now()-7*864e5).toISOString().slice(0,10);
-    const o=await fetchJson(`https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=${start}&minlatitude=${minLat}&maxlatitude=${maxLat}&minlongitude=${minLon}&maxlongitude=${maxLon}&minmagnitude=${info[3]}&orderby=time&limit=100`);
-    return(o.features||[]).filter(f=>f.properties&&f.properties.mag!=null&&quakeInCountry(f,country.code))
-      .slice(0,3).map(f=>{const[lon,lat,depth]=f.geometry.coordinates;
-      return{mag:f.properties.mag,place:f.properties.place,time:f.properties.time,depth:depth||0,
-        dist:Math.round(111*Math.hypot(place.lat-lat,(place.lon-lon)*Math.cos(place.lat*Math.PI/180)))}});
+  const start=new Date(Date.now()-7*864e5).toISOString().slice(0,19);
+  const minMag=country.code==="TW"?2.5:info[3];
+  const fromFeatures=(features,source)=>selectQuakes((features||[])
+    .filter(f=>f.properties&&f.properties.mag!=null&&quakeInCountry(f,country.code))
+    .map(f=>{const p=f.properties,c=(f.geometry&&f.geometry.coordinates)||[];
+      const lon=p.lon!=null?p.lon:c[0],lat=p.lat!=null?p.lat:c[1];
+      return{mag:p.mag,place:p.place||p.flynn_region||info[0],time:typeof p.time==="number"?p.time:Date.parse(p.time),
+        depth:p.depth!=null?p.depth:(c[2]||0),dist:quakeDist(place,lat,lon),source}}));
+  try{const o=await fetchJson(`https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=${start}&minlatitude=${minLat}&maxlatitude=${maxLat}&minlongitude=${minLon}&maxlongitude=${maxLon}&minmagnitude=${minMag}&orderby=time&limit=100`);
+    const usgs=fromFeatures(o.features,"USGS");if(usgs.length)return usgs;
+  }catch(e){/* 落到 EMSC 備援 */}
+  // EMSC 收錄各國區域網的小地震（CORS 開放），USGS 沒資料時備援
+  try{const o=await fetchJson(`https://www.seismicportal.eu/fdsnws/event/1/query?format=json&starttime=${start}&minlatitude=${minLat}&maxlatitude=${maxLat}&minlongitude=${minLon}&maxlongitude=${maxLon}&minmagnitude=${minMag}&orderby=time&limit=100`);
+    return fromFeatures(o.features,"EMSC");
   }catch(e){return[]}
 }
 async function fetchCwa(place,wttr){
@@ -632,11 +668,11 @@ function render(){
   if(d.uv>=0){const c=bandColor(d.uv,UV_BANDS);pills.push(`<span class="aqipill" style="border-color:${c};background:${c}26">${icon("sun",c)}UV <b>${d.uv}</b>${d.uvMax>d.uv?`<span>最高${d.uvMax}</span>`:""}</span>`)}
   const weekLo=Math.min(...d.week.map(w=>w.low)),weekHi=Math.max(...d.week.map(w=>w.high));
   const wpct=v=>clamp((v-weekLo)/Math.max(1,weekHi-weekLo)*100,0,100);
-  const quakeHtml=(d.quakes&&d.quakes.length)||d.typhoon?`<section class="panel"><div class="ptitle"><h2>${icon("activity","#ff8a5c")} 地震・颱風</h2><span class="hint">${d.countryName?esc(d.countryName)+"・":""}${d.typhoon?"中央氣象署":"USGS"}</span></div>
+  const quakeHtml=(d.quakes&&d.quakes.length)||d.typhoon?`<section class="panel"><div class="ptitle"><h2>${icon("activity","#ff8a5c")} 地震・颱風</h2><span class="hint">${d.countryName?esc(d.countryName)+"・":""}${d.typhoon?"中央氣象署":esc((d.quakes[0]&&d.quakes[0].source)||"USGS")}</span></div>
     ${d.typhoon?`<div class="quake"><div class="ql">🌀 ${esc(d.typhoon)}</div></div>`:""}
     ${(d.quakes||[]).map(q=>{const t=new Date(q.time);const ago=Math.floor((Date.now()-q.time)/864e5);
       return`<div class="quake"><div class="mag"><small>規模</small><b>${q.mag.toFixed(1)}</b></div>
-      <div><div class="ql">${esc(q.place)}</div><div class="qd">${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}${ago>0?`（${ago} 天前）`:""}・深度 ${Math.round(q.depth)}km・距此地約 ${q.dist} 公里</div></div></div>`}).join("")}
+      <div><div class="ql">${esc(q.place)}</div><div class="qd">${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}${ago>0?`（${ago} 天前）`:""}${q.intensity?`・最大震度 ${q.intensity}級`:""}・深度 ${Math.round(q.depth)}km・距此地約 ${q.dist} 公里</div></div></div>`}).join("")}
     </section>`:"";
   app.innerHTML=head+`
   <div class="place"><span class="pin ${isGps?"gps":""}">${icon(isGps?"locate":"pin",isGps?"#e07b24":"#5aa9e6")}</span>
@@ -668,7 +704,7 @@ function render(){
   <section class="panel"><div class="ptitle"><h2>降雨雷達</h2><span class="hint">${d.radar?"中央氣象署":"僅臺灣地區"}</span></div>
     ${d.radar?`<img id="radar" alt="降雨雷達回波圖" src="https://www.cwa.gov.tw/Data/radar/CV1_TW_3600.png?t=${Math.floor(Date.now()/600000)}" onerror="this.outerHTML='<div class=msg>雷達圖載入失敗，點重新整理再試</div>'">`
              :`<div class="msg" style="padding:26px">國外地區沒有中央氣象署雷達圖</div>`}</section>
-  <div class="source">資料來源：${esc(d.source)}${d.quakes&&d.quakes.length?"＋USGS 地震":""}<br>左右滑切換地區・點今天/明天卡切換逐時</div>`;
+  <div class="source">資料來源：${esc(d.source)}${d.quakes&&d.quakes.length?"＋"+esc(d.quakes[0].source||"USGS")+" 地震"+(d.quakes[0].source==="中央氣象署"?"（ExpTech 轉載）":""):""}<br>左右滑切換地區・點今天/明天卡切換逐時</div>`;
   document.querySelectorAll(".card canvas").forEach(cv=>drawScene(cv,cv.dataset.kind,cv.dataset.phase));
   drawChart();bindHead();
   document.querySelectorAll(".card").forEach(c=>c.addEventListener("click",()=>{selectedDay=parseInt(c.dataset.day,10);scrubHour=null;render()}));
