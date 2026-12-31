@@ -223,7 +223,9 @@ function isoDateLabel(iso){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(iso||"");retu
 function isoWeekdayLabel(iso,off){if(off===0)return"今天";if(off===1)return"明天";const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(iso||"");
   if(!m)return weekdayLabel(off);return"週"+"日一二三四五六"[new Date(+m[1],+m[2]-1,+m[3]).getDay()]}
 function stripHtml(s){return String(s||"").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim()}
-function popPeak(hours){let best=-1,bh=12;for(const h of hours)if(h.pop>best){best=h.pop;bh=h.hour}return[clamp(best,0,100),bh]}
+function popPeak(hours,fromHour){let best=-1,bh=fromHour||12;
+  for(const h of hours)if(h.hour>=(fromHour||0)&&h.pop>best){best=h.pop;bh=h.hour}
+  return[clamp(best,0,100),bh]}
 function hoursForDay(points,popPoints,offset){
   if(!points.length)return Array.from({length:24},(_,h)=>({hour:h,temp:0,kind:"PARTLY",pop:0}));
   const pts=[...points].sort((a,b)=>a.absHour-b.absHour);
@@ -438,6 +440,23 @@ async function fetchQuakes(place,country){
     return fromFeatures(o.features,"EMSC");
   }catch(e){return[]}
 }
+// Same-day continuation: in the evening the CWA week table drops today's
+// 白天 entry (and the 3hr window slides past the daytime points), so the
+// daytime high/low/kind seen earlier today are kept in localStorage and
+// reused instead of shrinking to the evening values or letting a wttr
+// daytime point (25) override the CWA daytime high (24).
+function carryKey(place){return place.townId||(place.name+"|"+place.lat.toFixed(3)+","+place.lon.toFixed(3))}
+function readCarry(place,dateStr){
+  try{const all=JSON.parse(localStorage.getItem("wx.dayCarry")||"{}");
+    const c=all[carryKey(place)];
+    return c&&c.date===dateStr?c:null}catch(e){return null}}
+function writeCarry(place,dateStr,data){
+  try{const all=JSON.parse(localStorage.getItem("wx.dayCarry")||"{}");
+    // prune other days so the store stays tiny
+    for(const k in all)if(all[k].date!==dateStr)delete all[k];
+    all[carryKey(place)]={date:dateStr,...data};
+    localStorage.setItem("wx.dayCarry",JSON.stringify(all))}catch(e){}}
+function taipeiDateStr(base){return base.getFullYear()+"-"+String(base.getMonth()+1).padStart(2,"0")+"-"+String(base.getDate()).padStart(2,"0")}
 async function fetchCwa(place,wttr){
   const cid=place.countyId,tid=place.townId;
   const base=taipeiNow(); // CWA files are dated in Taipei time, not device time
@@ -482,7 +501,9 @@ async function fetchCwa(place,wttr){
       :wttr?hoursForDay(wttr.timeline(),[],offset)
       :Array.from({length:24},(_,h)=>({hour:h,temp:0,kind:kindFromText(wx),pop:Math.max(0,pop36At(offset*24+h))}));
     if(hours.some(h=>h.pop<0))hours=hours.map(h=>h.pop<0?{...h,pop:pop36At(offset*24+h.hour)}:h);
-    const[pop,popHour]=popPeak(hours);
+    // Today's rain peak counts only the remaining hours: a past 22% at
+    // 03:00 must not headline the card when tonight peaks at 9% (21:00).
+    const[pop,popHour]=popPeak(hours,offset===0?base.getHours():0);
     // Muse low = lowest source point of that calendar day (CWA 3hr
     // points, wttr points only filling hours CWA lacks). wttr mintempC
     // and the previous-night week entry are NOT candidates: they dragged
@@ -505,15 +526,27 @@ async function fetchCwa(place,wttr){
       .filter(p=>p.absHour>=offset*24&&p.absHour<offset*24+24);
     const dayPts=allDayPts.filter(p=>p.absHour<offset*24+18);
     const lowPts=dayPts.length?dayPts:allDayPts;
-    const low=lowPts.length?Math.min(...lowPts.map(p=>p.temp))
+    let low=lowPts.length?Math.min(...lowPts.map(p=>p.temp))
       :Math.min(...hours.map(h=>h.temp));
-    // High is the whole calendar day's high. The old evening branch
-    // (max of current + remaining hours) dropped the daytime peak:
-    // at 19:30 the card showed ↑23 while its own hourly chart peaked
-    // at 25 in the afternoon.
-    let high=Math.max(...hours.map(h=>h.temp));
-    if(dayIdx>=0&&highs[dayIdx]!=null)high=Math.max(high,highs[dayIdx]);
+    // High is the whole calendar day's high, anchored on the CWA daytime
+    // high (week table 白天 H). wttr points never raise it above that H:
+    // wttr's 15:00 point said 25 while the CWA daytime high was 24, and
+    // the card showed 25. CWA's own daytime hourly points may reconstruct
+    // the high when the week 白天 entry has been dropped in the evening;
+    // failing that, the same-day carry from an earlier fetch today keeps
+    // the range from shrinking. Only with no CWA/carry anchor at all
+    // (first-ever visit in the evening) does the wttr daytime hourly max
+    // stand in.
+    const weekH=dayIdx>=0&&highs[dayIdx]!=null?highs[dayIdx]:null;
+    const cwaDayPts=cwaPts.filter(pt=>pt.absHour>=offset*24&&pt.absHour<offset*24+18);
+    const cwaDayMax=cwaDayPts.length?Math.max(...cwaDayPts.map(pt=>pt.temp)):null;
+    const carry=offset===0&&weekH===null?readCarry(place,taipeiDateStr(base)):null;
+    const anchors=[weekH,cwaDayMax,carry?carry.high:null,carry?carry.cwaDayMax:null]
+      .filter(v=>v!=null);
+    let high=anchors.length?Math.max(...anchors):Math.max(...hours.map(h=>h.temp));
     if(offset===0)high=Math.max(high,curTemp);
+    if(carry&&carry.low!=null)low=Math.min(low,carry.low);
+    if(low>high)low=high;
     // Card kind = the whole day's daytime weather (week table 白天 text),
     // not the current hour's: user decided the card icon shows today's
     // weather, not this moment's (CWA 3hr said 晴 now while the week
@@ -521,7 +554,12 @@ async function fetchCwa(place,wttr){
     // same kind, so icon and background stay consistent; only the
     // background phase (dawn/day/dusk/night) follows the clock.
     // Fallback when the week text is missing: noon, still daytime.
-    const kind=wx?kindFromText(wx):(hours[12]?.kind||"PARTLY");
+    const kind=wx?kindFromText(wx):((carry&&carry.kind)||hours[12]?.kind||"PARTLY");
+    // Hourly temps stay inside the card range, so the curve/逐時 never
+    // contradict the ↑high ↓low on the same screen.
+    hours=hours.map(h=>({...h,temp:clamp(h.temp,low,high)}));
+    if(offset===0)writeCarry(place,taipeiDateStr(base),
+      {high,low,kind,cwaDayMax:cwaDayMax!=null?cwaDayMax:(carry?carry.cwaDayMax:null)});
     return{date:dateLabel(offset,base),low,high,kind,pop,popHour,
       humidity:offset===0?rh:(wttr?clamp(wttr.humidityAvg(offset),0,100):-1),
       wind:wttr?wttr.windMax(offset):-1,hours};
@@ -555,6 +593,19 @@ function wttrData(place,wttr){
   if(place.countyId&&place.townId)for(const[offset,day]of[[0,today],[1,tomorrow]]){
     const pts=wttr.timeline().filter(p=>p.absHour>=offset*24&&p.absHour<offset*24+18);
     if(pts.length)day.low=Math.min(...pts.map(p=>p.temp));}
+  // A transient CWA failure in the evening must not resurrect the wttr
+  // 25 either: the same-day carry (CWA daytime high seen earlier) caps it.
+  if(place.countyId&&place.townId){
+    const carry=readCarry(place,taipeiDateStr(taipeiNow()));
+    if(carry){if(carry.high!=null)today.high=Math.max(Math.min(today.high,carry.high),curTemp);
+      if(carry.low!=null)today.low=Math.min(today.low,carry.low);
+      if(carry.kind)today.kind=carry.kind}}
+  const[pop0,popHour0]=popPeak(today.hours,
+    place.countyId?taipeiNow().getHours():new Date().getHours());
+  today.pop=pop0;today.popHour=popHour0;
+  for(const day of[today,tomorrow]){
+    if(day.low>day.high)day.low=day.high;
+    day.hours=day.hours.map(h=>({...h,temp:clamp(h.temp,day.low,day.high)}));}
   today.humidity=clamp(parseInt(cur.humidity,10),-1,100);if(isNaN(today.humidity))today.humidity=-1;
   today.wind=Math.max(0,Math.round(parseFloat(cur.windspeedKmph)||0));
   return{today,tomorrow,curTemp,feels:parseInt(cur.FeelsLikeC,10)||curTemp,week:[],source:"wttr.in"};
@@ -601,9 +652,12 @@ async function fetchWeather(place){
   if(wttr){try{uv=parseInt(wttr.root.current_condition[0].uvIndex,10);
     uvMax=parseInt(wttr.day(0).uvIndex,10);if(isNaN(uvMax)||uvMax<0)uvMax=Math.max(uv,om?om.uvMax:-1)}catch(e){}}
   if(!(uv>=0)){uv=om?om.uv:-1;uvMax=om?om.uvMax:-1}
-  let[sr,ss]=wttr?wttr.sun(0):[-1,-1];const[sr2,ss2]=wttr?wttr.sun(1):[-1,-1];
-  if(base.sunrise>=0)sr=base.sunrise; // CWA GT sunrise/sunset win for today
-  if(base.sunset>=0)ss=base.sunset;
+  // Today sunrise/sunset come from CWA GT (06:40/17:20); wttr astronomy
+  // only fills tomorrow. Foreign places / whole-source CWA fallback have
+  // no GT, so wttr today stands there.
+  let sr=-1,ss=-1;const[sr2,ss2]=wttr?wttr.sun(1):[-1,-1];
+  if("sunrise" in base){sr=base.sunrise;ss=base.sunset}
+  else if(wttr){[sr,ss]=wttr.sun(0)}
   let windDir=-1;try{windDir=parseInt(wttr.root.current_condition[0].winddirDegree,10)}catch(e){}
   return{...base,week,aqi,uv,uvMax,warnings:warn.warnings,typhoon:warn.typhoon,quakes,
     countryCode:country.code,countryName:country.name,
@@ -743,6 +797,7 @@ function drawChart(){
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext("2d");x.scale(dpr,dpr);
   const L=8,R=w-8,T=34,B=h-40,pw=R-L,ph=B-T;
   const temps=day.hours.map(p=>p.temp);let lo=Math.min(...temps),hi=Math.max(...temps);
+  if(selectedDay===0){lo=Math.min(lo,currentData.curTemp);hi=Math.max(hi,currentData.curTemp)}
   if(hi-lo<4){hi+=2;lo-=2}
   const X=hr=>L+pw*hr/23,Y=t=>T+ph*(1-(t-lo)/(hi-lo));
   const now=new Date(Date.now()+(currentData.tzShiftMin||0)*60000),nowH=now.getHours()+now.getMinutes()/60;
@@ -771,7 +826,10 @@ function drawChart(){
   x.fillStyle="#9fd2f7";x.fillText(loH.temp+"°",X(loH.hour)+4,Y(loH.temp)+18);
   const focus=scrubHour!==null?scrubHour:(selectedDay===0?nowH:null);
   if(focus!==null){
-    const fh=clamp(Math.round(focus),0,23),ft=day.hours[fh].temp;
+    const fh=clamp(Math.round(focus),0,23);
+    // The 現在 dot sits at the observed temperature, not the forecast
+    // hour's value, matching its label.
+    const ft=scrubHour!==null?day.hours[fh].temp:currentData.curTemp;
     x.strokeStyle="rgba(147,169,186,.8)";x.setLineDash([4,4]);x.beginPath();x.moveTo(X(focus),T);x.lineTo(X(focus),B);x.stroke();x.setLineDash([]);
     x.fillStyle="#fff";x.beginPath();x.arc(X(focus),Y(ft),6,0,7);x.fill();
     x.strokeStyle="#5aa9e6";x.lineWidth=3;x.stroke();
@@ -851,7 +909,7 @@ function render(){
       <div class="wrange"><div class="fill" style="left:${wpct(w.low)}%;width:${Math.max(4,wpct(w.high)-wpct(w.low))}%"></div></div>
       <div class="wh">${w.high}<sup>°</sup></div></div>`).join("")}</section>
   ${quakeHtml}
-  <section class="panel"><div class="ptitle"><h2>降雨雷達</h2><span class="hint">${d.radar?"中央氣象署":"僅臺灣地區"}</span></div>
+  <section class="panel"><div class="ptitle"><h2>降雨雷達</h2><span class="hint">${d.radar?"中央氣象署・取得 "+String(new Date(d.fetchedAt).getHours()).padStart(2,"0")+":"+String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0"):"僅臺灣地區"}</span></div>
     ${d.radar?`<img id="radar" alt="降雨雷達回波圖" src="https://www.cwa.gov.tw/Data/radar/CV1_TW_3600.png?t=${Math.floor(Date.now()/600000)}" onerror="this.outerHTML='<div class=msg>雷達圖載入失敗，點重新整理再試</div>'">`
              :`<div class="msg" style="padding:26px">國外地區沒有中央氣象署雷達圖</div>`}</section>
   <div class="source">資料來源：${esc(d.source)}${d.quakes&&d.quakes.length?"＋"+esc(d.quakes[0].source||"USGS")+" 地震"+(d.quakes[0].source==="中央氣象署"?"（ExpTech 轉載）":""):""}<br>左右滑切換地區・點今天/明天卡切換逐時</div>`;
@@ -878,8 +936,12 @@ function goPage(i){if(i===pageIndex)return;pageIndex=clamp(i,0,savedPlaces.lengt
   $("#scroll").scrollTop=0;if(pageIndex===0&&!gpsPlace)locate(false);loadCurrent(false)}
 function cacheKey(place){return place.name+"|"+place.lat.toFixed(3)+","+place.lon.toFixed(3)}
 function incomplete(d){return !d||d.today.humidity<0||d.tomorrow.humidity<0||d.today.wind<0||d.tomorrow.wind<0||!d.today.hours.length||!d.tomorrow.hours.length||d.today.hours.some(h=>h.pop<0)||d.tomorrow.hours.some(h=>h.pop<0)}
-function needsRefetch(d){return !d||incomplete(d)||!sameHour(d.fetchedAt,Date.now())}
-function sameHour(a,b){const x=new Date(a),y=new Date(b);return x.getFullYear()===y.getFullYear()&&x.getMonth()===y.getMonth()&&x.getDate()===y.getDate()&&x.getHours()===y.getHours()}
+// Freshness: 10-minute TTL and same calendar date. Opening the page,
+// returning to the foreground (visibilitychange/pageshow) and the
+// minute tick all re-check this; a complete snapshot younger than
+// 10 minutes on the same date is reused as-is.
+function needsRefetch(d){return !d||incomplete(d)||Date.now()-d.fetchedAt>=600000||!sameDate(d.fetchedAt,Date.now())}
+function sameDate(a,b){const x=new Date(a),y=new Date(b);return x.getFullYear()===y.getFullYear()&&x.getMonth()===y.getMonth()&&x.getDate()===y.getDate()}
 async function loadCurrent(force){
   const place=curPlace();
   if(pageIndex===0&&!gpsPlace){currentData=null;render();return}
@@ -1011,6 +1073,9 @@ setInterval(()=>{
 },60000);
 document.addEventListener("visibilitychange",()=>{
   if(!document.hidden&&currentData&&needsRefetch(currentData))loadCurrent(false);
+});
+window.addEventListener("pageshow",()=>{
+  if(currentData&&needsRefetch(currentData))loadCurrent(false);
 });
 window.addEventListener("resize",()=>{if(currentData)render()});
 // first run hint
