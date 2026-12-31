@@ -352,10 +352,13 @@ async function fetchWarnings(place,country){
       if(validTo&&now>=validTo)continue;
       const isTy=(c.title||"").includes("颱風");let level="",applies=isTy;
       if(county){const rank={"黃色":1,"橙色":2,"紅色":3};const web=c.content_web||"";
-        for(const m of web.matchAll(/【(紅色|橙色|黃色)燈號】([^【]*)/g))
+        const sections=[...web.matchAll(/【(紅色|橙色|黃色)燈號(?:\([^)]*\))?】([^【]*)/g)];
+        for(const m of sections)
           if(m[2].includes(county)&&(rank[m[1]]||0)>(rank[level]||0)){level=m[1];applies=true}
-        if(!applies&&web.includes(county))applies=true;
-        if(!applies&&(c.content||"").includes(county)){applies=true;const m=/\((紅色|橙色|黃色)燈號\)/.exec(c.content);level=m?m[1]:""}}
+        // No level sections: fall back to a plain county mention. When
+        // sections exist, an overview mention is not applicability.
+        if(!applies&&!sections.length&&web.includes(county))applies=true;
+        if(!applies&&!sections.length&&(c.content||"").includes(county)){applies=true;const m=/\((紅色|橙色|黃色)燈號\)/.exec(c.content);level=m?m[1]:""}}
       if(!applies)continue;
       out.push({title:c.title,level,validTo,body:c.content_web||c.content||""});
       if(isTy)typhoon=c.title+(validTo?"（有效至 "+c.validto.slice(5)+"）":"");}
@@ -442,17 +445,27 @@ async function fetchCwa(place,wttr){
       :Array.from({length:24},(_,h)=>({hour:h,temp:0,kind:kindFromText(wx),pop:pop36[offset*2]??0}));
     if(hours.every(h=>h.pop<0)&&pop36.length){const fill=clamp(pop36[offset*2]??Math.max(...pop36),0,100);hours=hours.map(h=>({...h,pop:fill}))}
     const[pop,popHour]=popPeak(hours);
-    const lowCands=[Math.min(...hours.map(h=>h.temp))];
-    if(dayIdx>0&&lows[dayIdx-1]!=null)lowCands.push(lows[dayIdx-1]);
-    try{const v=parseInt(wttr.day(offset).mintempC,10);if(!isNaN(v))lowCands.push(v)}catch(e){}
+    // Muse low = lowest source point of that calendar day (CWA 3hr
+    // points, wttr points only filling hours CWA lacks). wttr mintempC
+    // and the previous-night week entry are NOT candidates: they dragged
+    // tomorrow to 13 while CWA tomorrow points bottom out at 15 (Muse
+    // 15-19, web/native showed 13-19). Interpolated hours are not used
+    // either: 23:00 interpolating toward next-day 00:00 would fake a 14.
+    const dayPts=(merged.length?merged:(wttr?wttr.timeline():[]))
+      .filter(p=>p.absHour>=offset*24&&p.absHour<offset*24+24);
+    const low=dayPts.length?Math.min(...dayPts.map(p=>p.temp))
+      :Math.min(...hours.map(h=>h.temp));
     const evening=offset===0&&nowHour>=18;
     let high;
     if(evening)high=Math.max(curTemp,...hours.filter(h=>h.hour>=nowHour).map(h=>h.temp));
     else if(dayIdx>=0&&highs[dayIdx]!=null)high=Math.max(highs[dayIdx],...hours.map(h=>h.temp));
     else if(offset===0)high=Math.max(curTemp,...hours.filter(h=>h.hour>=nowHour).map(h=>h.temp));
     else high=Math.max(...hours.map(h=>h.temp));
-    const kind=evening?(hours[nowHour]?.kind||kindFromText(wx)):dayIdx>=0?kindFromText(wx):(hours[nowHour]?.kind||kindFromText(wx));
-    return{date:dateLabel(offset),low:Math.min(...lowCands),high,kind,pop,popHour,
+    // Muse card kind = representative hour's kind (today: current hour,
+    // tomorrow: noon), not the week table's daytime text: CWA 3hr said
+    // 晴 at noon while the week table said 晴時多雲 all day.
+    const kind=(offset===0?hours[nowHour]?.kind:hours[12]?.kind)||kindFromText(wx);
+    return{date:dateLabel(offset),low,high,kind,pop,popHour,
       humidity:offset===0?rh:(wttr?clamp(wttr.humidityAvg(offset),0,100):-1),
       wind:wttr?wttr.windMax(offset):0,hours};
   }
@@ -711,12 +724,14 @@ function render(){
   const scaleLo=Math.min(d.today.low,d.tomorrow.low),scaleHi=Math.max(d.today.high,d.tomorrow.high);
   const cloth=clothing(d.feels);
   const day=selectedDay===0?d.today:d.tomorrow;
+  const daySr=selectedDay===0?d.sunrise:d.sunrise2,daySs=selectedDay===0?d.sunset:d.sunset2;
+  const hourNight=h=>(daySr>=0&&daySs>daySr)?(h*60<daySr||h*60>=daySs):(h<6||h>=18);
   const warnHtml=(d.warnings||[]).filter(w=>!w.validTo||Date.now()<w.validTo).map(w=>{
     const c=w.level==="紅色"?"#d93a2b":w.level==="橙色"?"#e07b24":w.level==="黃色"?"#e0b400":"#5aa9e6";
     return`<div class="warn" style="border-color:${c};background:${c}22"><div class="wt"><span>${icon("alert",c)} ${esc(w.title)}${w.level?"（"+w.level+"燈號）":""}</span><span>›</span></div><div class="wb">${esc(w.body)}</div></div>`}).join("");
   const pills=[];
   if(d.aqi>=0){const c=bandColor(d.aqi,AQI_BANDS);pills.push(`<span class="aqipill" style="border-color:${c};background:${c}26"><span class="cdot" style="background:${c}"></span>AQI <b>${d.aqi}</b></span>`)}
-  if(d.uv>=0){const c=bandColor(d.uv,UV_BANDS);pills.push(`<span class="aqipill" style="border-color:${c};background:${c}26">${icon("sun",c)}UV <b>${d.uv}</b>${d.uvMax>d.uv?`<span>最高${d.uvMax}</span>`:""}</span>`)}
+  if(d.uv>=0){const c=bandColor(d.uv,UV_BANDS);pills.push(`<span class="aqipill" style="border-color:${c};background:${c}26">${icon("sun",c)}UV <b>${d.uv}</b>${d.uvMax>=0?`<span>最高${d.uvMax}</span>`:""}</span>`)}
   const weekLo=Math.min(...d.week.map(w=>w.low)),weekHi=Math.max(...d.week.map(w=>w.high));
   const wpct=v=>clamp((v-weekLo)/Math.max(1,weekHi-weekLo)*100,0,100);
   const quakeHtml=(d.quakes&&d.quakes.length)||d.typhoon?`<section class="panel"><div class="ptitle"><h2>${icon("activity","#ff8a5c")} 地震・颱風</h2><span class="hint">${d.countryName?esc(d.countryName)+"・":""}${d.typhoon?"中央氣象署":esc((d.quakes[0]&&d.quakes[0].source)||"USGS")}</span></div>
@@ -741,7 +756,7 @@ function render(){
     <canvas id="chart"></canvas></section>
   <section class="panel"><div class="ptitle"><h2>${selectedDay===0?"今天":"明天"} ${day.date}</h2><span class="hint">逐時預報</span></div>
     <div class="hours">${day.hours.map(p=>`<div class="hourcell ${selectedDay===0&&p.hour<now.getHours()?"past":""} ${selectedDay===0&&p.hour===now.getHours()?"now":""}">
-      <div class="hh">${String(p.hour).padStart(2,"0")}</div>${kindIcon(p.kind,p.hour<6||p.hour>=18)}
+      <div class="hh">${String(p.hour).padStart(2,"0")}</div>${kindIcon(p.kind,hourNight(p.hour))}
       <div class="ht">${p.temp}<sup>°</sup></div>
       <div class="hp" style="color:${umbrellaColor(p.pop)}">${icon("umbrella",umbrellaColor(p.pop))}${p.pop<0?"—":p.pop}%</div></div>`).join("")}</div></section>
   <section class="panel"><div class="ptitle"><h2>一週預報</h2><span class="hint">未來 7 天</span></div>
