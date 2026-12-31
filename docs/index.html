@@ -461,10 +461,14 @@ async function fetchCwa(place,wttr){
     else if(dayIdx>=0&&highs[dayIdx]!=null)high=Math.max(highs[dayIdx],...hours.map(h=>h.temp));
     else if(offset===0)high=Math.max(curTemp,...hours.filter(h=>h.hour>=nowHour).map(h=>h.temp));
     else high=Math.max(...hours.map(h=>h.temp));
-    // Muse card kind = representative hour's kind (today: current hour,
-    // tomorrow: noon), not the week table's daytime text: CWA 3hr said
-    // 晴 at noon while the week table said 晴時多雲 all day.
-    const kind=(offset===0?hours[nowHour]?.kind:hours[12]?.kind)||kindFromText(wx);
+    // Card kind = the whole day's daytime weather (week table 白天 text),
+    // not the current hour's: user decided the card icon shows today's
+    // weather, not this moment's (CWA 3hr said 晴 now while the week
+    // table said 晴時多雲 all day). The card canvas background uses the
+    // same kind, so icon and background stay consistent; only the
+    // background phase (dawn/day/dusk/night) follows the clock.
+    // Fallback when the week text is missing: noon, still daytime.
+    const kind=wx?kindFromText(wx):(hours[12]?.kind||"PARTLY");
     return{date:dateLabel(offset),low,high,kind,pop,popHour,
       humidity:offset===0?rh:(wttr?clamp(wttr.humidityAvg(offset),0,100):-1),
       wind:wttr?wttr.windMax(offset):0,hours};
@@ -644,7 +648,7 @@ function cardHtml(day,offset,curTemp,scaleLo,scaleHi,phase){
   return`<section class="card ${selectedDay===offset?"sel":""}" data-day="${offset}">
   <canvas data-kind="${day.kind}" data-phase="${phase}"></canvas><div class="in">
   <div class="top"><span class="pill">${offset===0?"今天":"明天"}</span><span class="pill date">${day.date}</span></div>
-  <div class="wic">${kindIcon(day.kind,phase==="NIGHT"&&offset===0)}</div>
+  <div class="wic">${kindIcon(day.kind,false)}</div>
   <div class="bigtemp">${big}<sup>°</sup></div>
   <div class="hilo"><span class="hi">↑${day.high}<sup>°</sup></span><span class="lo">↓${day.low}<sup>°</sup></span></div>
   <div class="range"><div class="fill" style="left:${pct(day.low)}%;width:${Math.max(3,pct(day.high)-pct(day.low))}%"></div>
