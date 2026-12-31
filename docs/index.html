@@ -451,9 +451,23 @@ async function fetchCwa(place,wttr){
     // tomorrow to 13 while CWA tomorrow points bottom out at 15 (Muse
     // 15-19, web/native showed 13-19). Interpolated hours are not used
     // either: 23:00 interpolating toward next-day 00:00 would fake a 14.
-    const dayPts=(merged.length?merged:(wttr?wttr.timeline():[]))
+    // Candidates are further restricted to the fixed 00:00-17:59 window.
+    // Evening points (18:00+) belong to the night heading into the next
+    // morning (the week table's 晚上 low, e.g. tomorrow night 14), and
+    // whether they exist at all depends on where the sliding CWA hourly
+    // window ends at this fetch hour: at 19:00 tomorrow 21:00 is a CWA
+    // point (15), at 17:00/20:00 that slot is skipped by the window and
+    // the wttr fill point (21:00 13, 18:00 14 vs CWA 15/16) dragged the
+    // low down, and later tonight tomorrow 22:00/23:00 CWA points (14)
+    // enter the window. That flipped tomorrow 15 -> 14/13 during the
+    // evening with no forecast revision. The fixed daytime window keeps
+    // the same place's low stable all day; only a genuine CWA revision
+    // of the daytime points moves it.
+    const allDayPts=(merged.length?merged:(wttr?wttr.timeline():[]))
       .filter(p=>p.absHour>=offset*24&&p.absHour<offset*24+24);
-    const low=dayPts.length?Math.min(...dayPts.map(p=>p.temp))
+    const dayPts=allDayPts.filter(p=>p.absHour<offset*24+18);
+    const lowPts=dayPts.length?dayPts:allDayPts;
+    const low=lowPts.length?Math.min(...lowPts.map(p=>p.temp))
       :Math.min(...hours.map(h=>h.temp));
     const evening=offset===0&&nowHour>=18;
     let high;
@@ -491,10 +505,18 @@ function wttrData(place,wttr){
   if(!wttr)throw new Error("天氣資料抓取失敗");
   const cur=wttr.root.current_condition[0];
   const curTemp=parseInt(cur.temp_C,10)||0;
-  const today=wttr.dayWeather(0,0);
+  const today=wttr.dayWeather(0,0),tomorrow=wttr.dayWeather(1,1);
+  // A Taiwan town whose CWA fetch failed must not fall back to wttr
+  // mintempC: that is the night low (tomorrow 13) and would flip the
+  // card away from the CWA daytime-point low (15) on a transient
+  // failure. Use the same fixed 00:00-17:59 source-point window as
+  // fetchCwa. Foreign places keep mintempC (no CWA definition there).
+  if(place.countyId&&place.townId)for(const[offset,day]of[[0,today],[1,tomorrow]]){
+    const pts=wttr.timeline().filter(p=>p.absHour>=offset*24&&p.absHour<offset*24+18);
+    if(pts.length)day.low=Math.min(...pts.map(p=>p.temp));}
   today.humidity=clamp(parseInt(cur.humidity,10),-1,100);if(isNaN(today.humidity))today.humidity=-1;
   today.wind=Math.max(0,Math.round(parseFloat(cur.windspeedKmph)||0));
-  return{today,tomorrow:wttr.dayWeather(1,1),curTemp,feels:parseInt(cur.FeelsLikeC,10)||curTemp,week:[],source:"wttr.in"};
+  return{today,tomorrow,curTemp,feels:parseInt(cur.FeelsLikeC,10)||curTemp,week:[],source:"wttr.in"};
 }
 async function fetchWeather(place){
   const country=await resolveCountry(place);
