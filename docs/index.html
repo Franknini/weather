@@ -776,12 +776,14 @@ function bindHead(){
 function goPage(i){if(i===pageIndex)return;pageIndex=clamp(i,0,savedPlaces.length);deleteArmed=false;selectedDay=0;scrubHour=null;persist();
   $("#scroll").scrollTop=0;if(pageIndex===0&&!gpsPlace)locate(false);loadCurrent(false)}
 function cacheKey(place){return place.name+"|"+place.lat.toFixed(3)+","+place.lon.toFixed(3)}
+function incomplete(d){return !d||d.today.humidity<0||d.tomorrow.humidity<0||!d.today.hours.length||!d.tomorrow.hours.length||d.today.hours.some(h=>h.pop<0)||d.tomorrow.hours.some(h=>h.pop<0)}
+function needsRefetch(d){return !d||incomplete(d)||!sameHour(d.fetchedAt,Date.now())}
 function sameHour(a,b){const x=new Date(a),y=new Date(b);return x.getFullYear()===y.getFullYear()&&x.getMonth()===y.getMonth()&&x.getDate()===y.getDate()&&x.getHours()===y.getHours()}
 async function loadCurrent(force){
   const place=curPlace();
   if(pageIndex===0&&!gpsPlace){currentData=null;render();return}
   const key=cacheKey(place),hit=cache[key];
-  if(hit&&!force&&sameHour(hit.fetchedAt,Date.now())){currentData=hit;loading=false;render();return}
+  if(hit&&!force&&!needsRefetch(hit)){currentData=hit;loading=false;render();return}
   loading=true;if(!hit)currentData=null;render();
   try{const data=await fetchWeather(place);cache[key]=data;
     if(cacheKey(curPlace())===key){currentData=data;loading=false;render()}}
@@ -903,11 +905,11 @@ function bindChart(){
 }
 // cross-hour refetch + minute tick for warnings/now marker
 setInterval(()=>{
-  if(currentData&&!sameHour(currentData.fetchedAt,Date.now()))loadCurrent(false);
+  if(currentData&&needsRefetch(currentData))loadCurrent(false);
   else if(currentData)render();
 },60000);
 document.addEventListener("visibilitychange",()=>{
-  if(!document.hidden&&currentData&&!sameHour(currentData.fetchedAt,Date.now()))loadCurrent(false);
+  if(!document.hidden&&currentData&&needsRefetch(currentData))loadCurrent(false);
 });
 window.addEventListener("resize",()=>{if(currentData)render()});
 // first run hint
