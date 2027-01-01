@@ -31,8 +31,7 @@ body{min-height:100dvh}
 .place .country{color:#93a9ba;font-size:17px;margin-top:1px}
 .gpsbadge{margin-top:9px;color:#f59e4c;border:1.5px solid #e07b24;background:rgba(224,123,36,.16);border-radius:99px;padding:2px 10px;font-size:16px;font-weight:700;white-space:nowrap}
 .cards{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
-.card{position:relative;border-radius:22px;overflow:hidden;border:1px solid #26394a;min-height:308px;cursor:pointer;background:#16242f}
-.card.sel{border:2.5px solid #5aa9e6}
+.card{position:relative;border-radius:22px;overflow:hidden;border:1px solid #26394a;min-height:308px;background:#16242f}
 .card canvas{position:absolute;inset:0;width:100%;height:100%}
 .card .in{position:relative;padding:12px 10px 14px;min-width:0;text-shadow:0 1px 6px rgba(0,0,0,.45)}
 .card .top{display:flex;justify-content:space-between;align-items:center}
@@ -71,8 +70,10 @@ svg.ic{width:24px;height:24px;flex:none}
 .hourcell .ht{font-size:clamp(18px,5.4vw,22px);white-space:nowrap;font-weight:800}.hourcell .ht sup{font-size:13px}
 .hourcell .hp{display:flex;justify-content:center;align-items:center;gap:1px;font-size:clamp(13px,3.9vw,16px);font-weight:700;white-space:nowrap}
 .hourcell .hp svg{width:14px;height:14px;flex:none;margin:0}
-.weekrow{display:grid;grid-template-columns:minmax(52px,64px) 34px minmax(58px,1fr) 44px minmax(36px,72px) 44px;align-items:center;gap:3px;padding:11px 4px;border-radius:16px;min-width:0}
+.weekrow{display:grid;grid-template-columns:minmax(52px,64px) 34px minmax(58px,1fr) 44px minmax(36px,72px) 44px;align-items:center;gap:3px;padding:11px 4px;border-radius:16px;min-width:0;cursor:pointer;-webkit-touch-callout:none}
 .weekrow.today{background:#22384c}
+.weekrow:active{background:#1d3042}
+.weekrow.sel{background:#1d3a52;box-shadow:inset 0 0 0 2px #5aa9e6}
 .weekrow+.weekrow{border-top:1px solid #22384c}
 .weekrow .wd{font-size:clamp(19px,5.6vw,23px);white-space:nowrap;font-weight:700;line-height:1.15}.weekrow .wd small{display:block;color:#93a9ba;font-size:16px;font-weight:500}
 .weekrow>svg{width:34px;height:34px}
@@ -251,10 +252,26 @@ class Wttr{
     return{date:isoDateLabel(d.date)||dateLabel(offset),low:parseInt(d.mintempC,10)||0,high:parseInt(d.maxtempC,10)||0,kind:kindFromWttr(parseInt(noon.weatherCode,10)||116),pop,popHour,humidity:clamp(this.humidityAvg(i),0,100),wind:this.windMax(i),hours}}
 }
 async function fetchOpenMeteo(place){
-  try{const o=await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&current=uv_index&daily=precipitation_probability_max,uv_index_max,weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7`);
+  try{const o=await fetchJson(`https://api.open-meteo.com/v1/forecast?latitude=${place.lat}&longitude=${place.lon}&current=uv_index&hourly=temperature_2m,weather_code,precipitation_probability&daily=precipitation_probability_max,uv_index_max,weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&timezone=auto&forecast_days=7`);
     const pops=(o.daily.precipitation_probability_max||[]).map(v=>v==null?-1:Math.round(v));
     const week=Array.from({length:7},(_,i)=>({date:isoDateLabel(o.daily.time&&o.daily.time[i])||dateLabel(i),label:isoWeekdayLabel(o.daily.time&&o.daily.time[i],i),low:Math.round(o.daily.temperature_2m_min[i]||0),high:Math.round(o.daily.temperature_2m_max[i]||0),kind:kindFromWmo(o.daily.weather_code[i]??2),pop:pops[i]??-1,offset:i}));
-    return{uv:o.current&&o.current.uv_index!=null?Math.round(o.current.uv_index):-1,uvMax:o.daily.uv_index_max&&o.daily.uv_index_max[0]!=null?Math.round(o.daily.uv_index_max[0]):-1,pops,week,utcOffsetSec:o.utc_offset_seconds};
+    // Hourly for all 7 days (place-local dates from daily.time): this is
+    // what fills 逐時 for days 4-7, which CWA 3hr and wttr (3 days) lack.
+    const dayIndex={};(o.daily.time||[]).forEach((t,i)=>dayIndex[t]=i);
+    const hourly=Array.from({length:7},()=>Array(24).fill(null));
+    ((o.hourly&&o.hourly.time)||[]).forEach((t,i)=>{
+      const di=dayIndex[t.slice(0,10)],h=parseInt(t.slice(11,13),10);
+      if(di==null||di>6||isNaN(h))return;
+      const temp=o.hourly.temperature_2m?o.hourly.temperature_2m[i]:null;
+      if(temp==null)return;
+      const pop=o.hourly.precipitation_probability?o.hourly.precipitation_probability[i]:null;
+      hourly[di][h]={hour:h,temp:Math.round(temp),
+        kind:kindFromWmo((o.hourly.weather_code||[])[i]??2),
+        pop:pop==null?-1:clamp(Math.round(pop),0,100)}});
+    const sunMin=v=>{const m=/T(\d\d):(\d\d)/.exec(v||"");return m?parseInt(m[1],10)*60+parseInt(m[2],10):-1};
+    const sunrises=Array.from({length:7},(_,i)=>sunMin(o.daily.sunrise&&o.daily.sunrise[i]));
+    const sunsets=Array.from({length:7},(_,i)=>sunMin(o.daily.sunset&&o.daily.sunset[i]));
+    return{uv:o.current&&o.current.uv_index!=null?Math.round(o.current.uv_index):-1,uvMax:o.daily.uv_index_max&&o.daily.uv_index_max[0]!=null?Math.round(o.daily.uv_index_max[0]):-1,pops,week,hourly,sunrises,sunsets,utcOffsetSec:o.utc_offset_seconds};
   }catch(e){return null}
 }
 async function fetchEnsemble(place){
@@ -577,7 +594,7 @@ async function fetchCwa(place,wttr){
     else if(offset===1)week.push({date:dateLabel(1,base),label:weekdayLabel(1,base),low:tomorrow.low,high:tomorrow.high,kind:tomorrow.kind,pop:-1,offset:1});
   }
   const parseHm=t=>{const m=/^(\d+):(\d+)$/.exec(t||"");return m?parseInt(m[1],10)*60+parseInt(m[2],10):-1};
-  return{today,tomorrow,curTemp,feels,week,sunrise:parseHm(gt.Sunrise),sunset:parseHm(gt.Sunset),
+  return{today,tomorrow,curTemp,feels,week,cwaPoints:cwaPts,sunrise:parseHm(gt.Sunrise),sunset:parseHm(gt.Sunset),
     source:wttr?"中央氣象署＋wttr.in":"中央氣象署"};
 }
 function wttrData(place,wttr){
@@ -659,7 +676,49 @@ async function fetchWeather(place){
   if("sunrise" in base){sr=base.sunrise;ss=base.sunset}
   else if(wttr){[sr,ss]=wttr.sun(0)}
   let windDir=-1;try{windDir=parseInt(wttr.root.current_condition[0].winddirDegree,10)}catch(e){}
-  return{...base,week,aqi,uv,uvMax,warnings:warn.warnings,typhoon:warn.typhoon,quakes,
+  // 一週逐時：今天/明天沿用卡片同一份 hours（定案算法不變）；第 3 天
+  // CWA 3hr＋wttr(lang=en)；第 4-7 天 Open-Meteo 逐時補齊。任一來源
+  // 缺席時以該日高低溫/天氣/降雨機率合成日曲線，逐時不出現「—」。
+  const wttrPts=wttr?wttr.timeline():[],cwaPts=base.cwaPoints||[];
+  function synthHours(w){
+    return Array.from({length:24},(_,h)=>{
+      const rising=h>=5&&h<=15;
+      const t=rising?(h-5)/10:((h+9)%24)/14; // 05時最低、15時最高
+      const f=rising?Math.sin(t*Math.PI/2):Math.cos(t*Math.PI/2);
+      return{hour:h,temp:Math.round(w.low+(w.high-w.low)*f),kind:w.kind,pop:clamp(w.pop,0,100)}});
+  }
+  const days=week.map(w=>{
+    const i=w.offset;let hours,sunrise,sunset;
+    if(i===0){hours=base.today.hours;sunrise=sr;sunset=ss}
+    else if(i===1){hours=base.tomorrow.hours;
+      sunrise=sr2>=0?sr2:(om?om.sunrises[1]:-1);sunset=ss2>=0?ss2:(om?om.sunsets[1]:-1)}
+    else{
+      const inDay=p=>p.absHour>=i*24&&p.absHour<i*24+24;
+      const wPts=wttrPts.filter(inDay),cPts=cwaPts.filter(inDay);
+      const omDay=om&&om.hourly?om.hourly[i].filter(Boolean):[];
+      if(wPts.length>=4||(cPts.length>=3&&omDay.length<12)){
+        const by={};for(const p of wPts)by[p.absHour]=p;for(const p of cPts)by[p.absHour]=p;
+        hours=hoursForDay(Object.values(by),
+          wPts.length?wPts:[{absHour:i*24,pop:w.pop}],i);
+      }else if(omDay.length>=12){
+        const by={};
+        for(const p of omDay)by[i*24+p.hour]={absHour:i*24+p.hour,temp:p.temp,kind:p.kind,pop:p.pop};
+        for(const p of cPts)by[p.absHour]={...p};
+        const popPts=omDay.filter(p=>p.pop>=0).map(p=>({absHour:i*24+p.hour,pop:p.pop}));
+        hours=hoursForDay(Object.values(by),popPts.length?popPts:[{absHour:i*24,pop:w.pop}],i);
+      }else hours=synthHours(w);
+      // 逐時溫度夾在該日一週列高低溫內，不與同畫面數字矛盾
+      if(w.high>w.low)hours=hours.map(h=>({...h,temp:clamp(h.temp,w.low,w.high)}));
+      const wSun=i===2&&wttr?wttr.sun(2):[-1,-1];
+      sunrise=om&&om.sunrises[i]>=0?om.sunrises[i]:(wSun[0]>=0?wSun[0]:sr);
+      sunset=om&&om.sunsets[i]>=0?om.sunsets[i]:(wSun[1]>=0?wSun[1]:ss);
+    }
+    hours=hours.map(h=>({...h,kind:h.kind||w.kind,
+      pop:h.pop<0?clamp(w.pop,0,100):clamp(h.pop,0,100)}));
+    return{offset:i,label:w.label,date:w.date,low:w.low,high:w.high,
+      kind:w.kind,pop:w.pop,hours,sunrise,sunset};
+  }).sort((a,b)=>a.offset-b.offset);
+  return{...base,week,days,aqi,uv,uvMax,warnings:warn.warnings,typhoon:warn.typhoon,quakes,
     countryCode:country.code,countryName:country.name,
     sunrise:sr,sunset:ss,sunrise2:sr2,sunset2:ss2,windDir,fetchedAt:Date.now(),
     // Minutes to add to device time to read the place's local clock
@@ -775,7 +834,7 @@ const UV_BANDS=[[2,"#2e9e4f"],[5,"#e0b400"],[7,"#e07b24"],[10,"#d93a2b"],[1e9,"#
 function cardHtml(day,offset,curTemp,scaleLo,scaleHi,phase){
   const pct=v=>clamp((v-scaleLo)/Math.max(1,scaleHi-scaleLo)*100,0,100);
   const big=offset===0?curTemp:day.high;
-  return`<section class="card ${selectedDay===offset?"sel":""}" data-day="${offset}">
+  return`<section class="card" data-day="${offset}">
   <canvas data-kind="${day.kind}" data-phase="${phase}"></canvas><div class="in">
   <div class="top"><span class="pill">${offset===0?"今天":"明天"}</span><span class="pill date">${day.date}</span></div>
   <div class="wic">${kindIcon(day.kind,false)}</div>
@@ -790,9 +849,8 @@ function cardHtml(day,offset,curTemp,scaleLo,scaleHi,phase){
 }
 function drawChart(){
   const cv=$("#chart");if(!cv||!currentData)return;
-  const day=selectedDay===0?currentData.today:currentData.tomorrow;
-  const sr=selectedDay===0?currentData.sunrise:currentData.sunrise2;
-  const ss=selectedDay===0?currentData.sunset:currentData.sunset2;
+  const day=currentData.days[clamp(selectedDay,0,6)];
+  const sr=day.sunrise,ss=day.sunset;
   const dpr=Math.min(2,window.devicePixelRatio||1),w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext("2d");x.scale(dpr,dpr);
   const L=8,R=w-8,T=34,B=h-40,pw=R-L,ph=B-T;
@@ -861,8 +919,9 @@ function render(){
   const phase=phaseAt(nowMin,d.sunrise,d.sunset);
   const scaleLo=Math.min(d.today.low,d.tomorrow.low),scaleHi=Math.max(d.today.high,d.tomorrow.high);
   const cloth=clothing(d.feels);
-  const day=selectedDay===0?d.today:d.tomorrow;
-  const daySr=selectedDay===0?d.sunrise:d.sunrise2,daySs=selectedDay===0?d.sunset:d.sunset2;
+  selectedDay=clamp(selectedDay,0,6);
+  const day=d.days[selectedDay];
+  const daySr=day.sunrise,daySs=day.sunset;
   const hourNight=h=>(daySr>=0&&daySs>daySr)?(h*60<daySr||h*60>=daySs):(h<6||h>=18);
   const warnHtml=(d.warnings||[]).filter(w=>!w.validTo||Date.now()<w.validTo).map(w=>{
     const c=w.level==="紅色"?"#d93a2b":w.level==="橙色"?"#e07b24":w.level==="黃色"?"#e0b400":"#5aa9e6";
@@ -894,15 +953,15 @@ function render(){
     ${d.windDir>=0?`<span class="dir" style="transform:rotate(${d.windDir}deg)">↓</span>`:""}</span></div>
     <div class="upd">${icon("clock","#93a9ba")}${String(new Date(d.fetchedAt).getHours()).padStart(2,"0")}:${String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0")}</div>
     ${pills.length?`<div class="pills">${pills.join("")}</div>`:""}</section>
-  <section class="panel"><div class="ptitle"><h2>${selectedDay===0?"今天":"明天"}溫度曲線</h2><span class="hint">按住曲線左右滑，看各時溫度</span></div>
+  <section class="panel" id="hourlyPanel"><div class="ptitle"><h2>${day.label} ${day.date} 溫度曲線</h2><span class="hint">按住曲線左右滑，看各時溫度</span></div>
     <canvas id="chart"></canvas></section>
-  <section class="panel"><div class="ptitle"><h2>${selectedDay===0?"今天":"明天"} ${day.date}</h2><span class="hint">逐時預報</span></div>
+  <section class="panel"><div class="ptitle"><h2>${day.label} ${day.date} 逐時預報</h2><span class="hint">↑${day.high}° ↓${day.low}°</span></div>
     <div class="hours">${day.hours.map(p=>`<div class="hourcell ${selectedDay===0&&p.hour<now.getHours()?"past":""} ${selectedDay===0&&p.hour===now.getHours()?"now":""}">
       <div class="hh">${String(p.hour).padStart(2,"0")}</div>${kindIcon(p.kind,hourNight(p.hour))}
       <div class="ht">${p.temp}<sup>°</sup></div>
       <div class="hp" style="color:${umbrellaColor(p.pop)}">${icon("umbrella",umbrellaColor(p.pop))}${p.pop<0?"—":p.pop}%</div></div>`).join("")}</div></section>
-  <section class="panel"><div class="ptitle"><h2>一週預報</h2><span class="hint">未來 7 天</span></div>
-    ${d.week.map(w=>`<div class="weekrow ${w.offset===0?"today":""}"><div class="wd">${w.label}<small>${w.date}</small></div>
+  <section class="panel"><div class="ptitle"><h2>一週預報</h2><span class="hint">點一天看逐時預報</span></div>
+    ${d.week.map(w=>`<div class="weekrow ${w.offset===0?"today":""} ${w.offset===selectedDay?"sel":""}" data-offset="${w.offset}" role="button" tabindex="0" aria-pressed="${w.offset===selectedDay}" aria-label="看${w.label} ${w.date}逐時預報"><div class="wd">${w.label}<small>${w.date}</small></div>
       ${kindIcon(w.kind,false)}
       <div class="wp" style="color:${umbrellaColor(w.pop)}">${icon("umbrella",umbrellaColor(w.pop))}${w.pop}%</div>
       <div class="wl">${w.low}<sup>°</sup></div>
@@ -912,10 +971,13 @@ function render(){
   <section class="panel"><div class="ptitle"><h2>降雨雷達</h2><span class="hint">${d.radar?"中央氣象署・取得 "+String(new Date(d.fetchedAt).getHours()).padStart(2,"0")+":"+String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0"):"僅臺灣地區"}</span></div>
     ${d.radar?`<img id="radar" alt="降雨雷達回波圖" src="https://www.cwa.gov.tw/Data/radar/CV1_TW_3600.png?t=${Math.floor(Date.now()/600000)}" onerror="this.outerHTML='<div class=msg>雷達圖載入失敗，點重新整理再試</div>'">`
              :`<div class="msg" style="padding:26px">國外地區沒有中央氣象署雷達圖</div>`}</section>
-  <div class="source">資料來源：${esc(d.source)}${d.quakes&&d.quakes.length?"＋"+esc(d.quakes[0].source||"USGS")+" 地震"+(d.quakes[0].source==="中央氣象署"?"（ExpTech 轉載）":""):""}<br>左右滑切換地區・點今天/明天卡切換逐時</div>`;
+  <div class="source">資料來源：${esc(d.source)}${d.quakes&&d.quakes.length?"＋"+esc(d.quakes[0].source||"USGS")+" 地震"+(d.quakes[0].source==="中央氣象署"?"（ExpTech 轉載）":""):""}<br>左右滑切換地區・點一週預報看逐時</div>`;
   document.querySelectorAll(".card canvas").forEach(cv=>drawScene(cv,cv.dataset.kind,cv.dataset.phase));
   drawChart();bindHead();
-  document.querySelectorAll(".card").forEach(c=>c.addEventListener("click",()=>{selectedDay=parseInt(c.dataset.day,10);scrubHour=null;render()}));
+  document.querySelectorAll(".weekrow").forEach(r=>{
+    const pick=e=>{selectedDay=parseInt(r.dataset.offset,10);scrubHour=null;render();scrollToHourly(e.timeStamp)};
+    r.addEventListener("click",pick);
+    r.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(e)}})});
   document.querySelectorAll(".warn").forEach(w=>w.addEventListener("click",()=>{
     w.classList.toggle("open");
     if(w.classList.contains("open"))warnOpen.add(w.dataset.title);else warnOpen.delete(w.dataset.title)}));
@@ -932,10 +994,10 @@ function bindHead(){
   const rf=$("#refreshBtn");if(rf)rf.addEventListener("click",()=>{if(pageIndex===0)locate(true);loadCurrent(true)});
   const rl=$("#relocate");if(rl)rl.addEventListener("click",()=>locate(true));
 }
-function goPage(i){if(i===pageIndex)return;pageIndex=clamp(i,0,savedPlaces.length);deleteArmed=false;selectedDay=0;scrubHour=null;persist();
+function goPage(i){if(i===pageIndex)return;cancelAutoScroll();pageIndex=clamp(i,0,savedPlaces.length);deleteArmed=false;selectedDay=0;scrubHour=null;persist();
   $("#scroll").scrollTop=0;if(pageIndex===0&&!gpsPlace)locate(false);loadCurrent(false)}
 function cacheKey(place){return place.name+"|"+place.lat.toFixed(3)+","+place.lon.toFixed(3)}
-function incomplete(d){return !d||d.today.humidity<0||d.tomorrow.humidity<0||d.today.wind<0||d.tomorrow.wind<0||!d.today.hours.length||!d.tomorrow.hours.length||d.today.hours.some(h=>h.pop<0)||d.tomorrow.hours.some(h=>h.pop<0)}
+function incomplete(d){return !d||d.today.humidity<0||d.tomorrow.humidity<0||d.today.wind<0||d.tomorrow.wind<0||!d.days||d.days.length<7||d.days.some(day=>!day.hours||day.hours.length<24||day.hours.some(h=>h.pop<0))}
 // Freshness: 10-minute TTL and same calendar date. Opening the page,
 // returning to the foreground (visibilitychange/pageshow) and the
 // minute tick all re-check this; a complete snapshot younger than
@@ -1022,6 +1084,39 @@ $("#modal").addEventListener("click",e=>{if(e.target.id==="modal")$("#modal").cl
 // ---------- gestures: page swipe vs vertical scroll; chart scrub locks scroll ----------
 let touch=null;
 const scrollEl=$("#scroll");
+// 點一週預報列後平滑捲到逐時區頂部。自製 rAF 動畫（不用原生 smooth，
+// 才能在使用者一碰螢幕時立刻停下交還手動操作）。
+// 捲動只在 click 時啟動——click 發生在手指離開（touchend）之後，
+// 同一次點選手指還沒拿開時根本還沒開始捲；再以 click 時間戳擋掉
+// 觸發該次點選的 touchstart/pointerdown（時間戳早於 click），
+// 避免按下就被自己的手誤取消。之後任何新的 touchstart/pointerdown/
+// mousedown/wheel 都是使用者要接手，立刻取消。
+let autoScroll=null;
+function cancelAutoScroll(e){
+  if(!autoScroll)return;
+  if(e&&e.timeStamp&&autoScroll.clickTime&&e.timeStamp<=autoScroll.clickTime)return;
+  cancelAnimationFrame(autoScroll.raf);autoScroll=null;
+}
+function scrollToHourly(clickTime){
+  const target=$("#hourlyPanel");if(!target)return;
+  if(autoScroll){cancelAnimationFrame(autoScroll.raf);autoScroll=null}
+  const from=scrollEl.scrollTop;
+  const max=Math.max(0,scrollEl.scrollHeight-scrollEl.clientHeight);
+  const to=clamp(target.getBoundingClientRect().top-scrollEl.getBoundingClientRect().top+from-10,0,max);
+  if(Math.abs(to-from)<2)return;
+  const dur=clamp(Math.abs(to-from)*0.45,320,750),start=performance.now();
+  const state={raf:0,clickTime:clickTime||0};autoScroll=state;
+  const step=now=>{if(autoScroll!==state)return;
+    const t=clamp((now-start)/dur,0,1);
+    const eased=t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+    scrollEl.scrollTop=from+(to-from)*eased;
+    if(t<1)state.raf=requestAnimationFrame(step);else autoScroll=null};
+  state.raf=requestAnimationFrame(step);
+}
+for(const ev of["touchstart","pointerdown","mousedown","wheel"])
+  scrollEl.addEventListener(ev,cancelAutoScroll,{passive:true});
+window.addEventListener("keydown",e=>{
+  if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"].includes(e.key))cancelAutoScroll(e)});
 scrollEl.addEventListener("touchstart",e=>{
   if(e.touches.length!==1){touch=null;return}
   const t=e.touches[0];
