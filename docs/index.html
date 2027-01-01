@@ -1090,7 +1090,7 @@ function render(){
   document.querySelectorAll(".card canvas").forEach(cv=>drawScene(cv,cv.dataset.kind,cv.dataset.phase));
   drawChart();bindHead();
   document.querySelectorAll(".weekrow").forEach(r=>{
-    const pick=e=>{selectedDay=parseInt(r.dataset.offset,10);scrubHour=null;render();scrollToHourly(e.timeStamp)};
+    const pick=e=>pickDay(parseInt(r.dataset.offset,10),e.timeStamp);
     r.addEventListener("click",pick);
     r.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pick(e)}})});
   document.querySelectorAll(".warn").forEach(w=>w.addEventListener("click",()=>{
@@ -1206,6 +1206,9 @@ const scrollEl=$("#scroll");
 // 觸發該次點選的 touchstart/pointerdown（時間戳早於 click），
 // 避免按下就被自己的手誤取消。之後任何新的 touchstart/pointerdown/
 // mousedown/wheel 都是使用者要接手，立刻取消。
+function pickDay(offset,timeStamp){
+  selectedDay=offset;scrubHour=null;render();scrollToHourly(timeStamp);
+}
 let autoScroll=null;
 function cancelAutoScroll(e){
   if(!autoScroll)return;
@@ -1232,10 +1235,17 @@ for(const ev of["touchstart","pointerdown","mousedown","wheel"])
   scrollEl.addEventListener(ev,cancelAutoScroll,{passive:true});
 window.addEventListener("keydown",e=>{
   if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"].includes(e.key))cancelAutoScroll(e)});
+let suppressClickUntil=0;
 scrollEl.addEventListener("touchstart",e=>{
+  // 新的一次觸摸是新的操作意圖：解除上一次捲動／滑動留下的 click
+  // 抑制。抑制只該擋「同一次觸摸放開時產生的 click」，若留著計時窗，
+  // 捲到一週預報後馬上點列，第一次點按的 click 會被誤吞、要點第二次。
+  suppressClickUntil=0;
   if(e.touches.length!==1){touch=null;return}
   const t=e.touches[0];
-  touch={x:t.clientX,y:t.clientY,mode:"undecided",inChart:!!e.target.closest("#chart")};
+  touch={x:t.clientX,y:t.clientY,t0:Date.now(),mode:"undecided",
+    inChart:!!e.target.closest("#chart"),
+    row:e.target.closest?e.target.closest(".weekrow"):null};
 },{passive:true});
 scrollEl.addEventListener("touchmove",e=>{
   if(!touch||e.touches.length!==1)return;
@@ -1249,19 +1259,33 @@ scrollEl.addEventListener("touchmove",e=>{
     if(touch.mode==="chart")scrubTo(t.clientX);
   }
 },{passive:false});
-let suppressClickUntil=0;
 scrollEl.addEventListener("click",e=>{
-  // 滑動（切頁／捲動／scrub）後放開不算點按，避免誤開地震・颱風連結或誤切卡片
+  // 滑動（切頁／捲動／scrub）後放開不算點按，避免誤開地震・颱風連結或誤切卡片。
+  // 抑制窗在下一次 touchstart 就解除（見上），只擋同一次觸摸的 click。
   if(Date.now()<suppressClickUntil){e.preventDefault();e.stopPropagation()}
 },true);
 scrollEl.addEventListener("touchend",e=>{
   if(!touch)return;
   const t=e.changedTouches[0],dx=t.clientX-touch.x,dy=t.clientY-touch.y;
-  if(touch.mode!=="undecided"||Math.hypot(dx,dy)>12)suppressClickUntil=Date.now()+600;
-  if(touch.mode==="page"&&Math.abs(dx)>44&&Math.abs(dx)>Math.abs(dy)*1.2)
+  const cur=touch;touch=null;
+  // 一週預報列的點按在 touchend 直接判定，不等 click：捲動剛停／慣性
+  // 捲動中／手指帶一點抖動時，瀏覽器常不發 click 或 click 被抑制窗
+  // 吞掉，變成要點第二次。起訖同一列、位移小、短按就是點按；
+  // 從列上開始的大位移捲動、左右滑切頁、曲線 scrub 都不觸發。
+  if(cur.row&&cur.mode!=="page"&&cur.mode!=="chart"&&
+     Math.hypot(dx,dy)<=24&&Date.now()-cur.t0<=700){
+    const endEl=document.elementFromPoint(t.clientX,t.clientY);
+    const endRow=endEl&&endEl.closest?endEl.closest(".weekrow"):null;
+    if(endRow&&endRow.dataset.offset===cur.row.dataset.offset){
+      suppressClickUntil=Date.now()+700; // 擋隨後可能補發的 click，避免重複觸發
+      pickDay(parseInt(cur.row.dataset.offset,10),e.timeStamp);
+      return;
+    }
+  }
+  if(cur.mode!=="undecided"||Math.hypot(dx,dy)>12)suppressClickUntil=Date.now()+600;
+  if(cur.mode==="page"&&Math.abs(dx)>44&&Math.abs(dx)>Math.abs(dy)*1.2)
     goPage(pageIndex+(dx<0?1:-1));
-  if(touch.mode==="chart"){scrubHour=null;drawChart()}
-  touch=null;
+  if(cur.mode==="chart"){scrubHour=null;drawChart()}
 },{passive:true});
 scrollEl.addEventListener("touchcancel",()=>{touch=null;scrubHour=null;drawChart()},{passive:true});
 function scrubTo(clientX){
