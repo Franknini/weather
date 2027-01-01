@@ -61,8 +61,16 @@ svg.ic{width:24px;height:24px;flex:none}
 .aqipill b{font-size:clamp(20px,6vw,25px)}.aqipill .cdot{width:14px;height:14px;border-radius:50%}
 .ptitle{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
 .ptitle h2{margin:0;font-size:clamp(20px,5.8vw,23px);white-space:nowrap}.ptitle .hint{color:#93a9ba;font-size:clamp(13px,3.8vw,15px);text-align:right;min-width:0}
-#chart{width:100%;height:190px;display:block;margin-top:8px;touch-action:pan-y}
-.hours{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;margin-top:10px}
+/* 逐時預報單卡（同 Muse 版）：標題列＋滿卡內寬曲線＋置中提示＋24 格
+   同一張卡，不再拆溫度曲線／逐時預報兩張。曲線寬＝卡內寬，與下方
+   6 欄格線同寬對齊；高度隨螢幕寬 clamp 縮放，窄螢幕不溢出。 */
+.hourly-panel{padding:14px 12px 12px}
+.hourly-title{padding:0 2px}
+.hourly-title .hdate{color:#93a9ba;font-weight:600;font-size:.82em}
+.hourly-title .hint{font-size:clamp(14px,4vw,16px)}
+#chart{width:100%;height:clamp(158px,45vw,190px);display:block;margin-top:6px;touch-action:pan-y}
+.chart-hint{text-align:center;color:#93a9ba;font-size:clamp(13px,3.8vw,15px);margin-top:2px}
+.hours{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;margin-top:8px}
 .hourcell{text-align:center;padding:7px 0 8px;border-radius:14px;min-width:0;overflow:hidden}
 .hourcell.past{opacity:.45}.hourcell.now{background:#22384c}
 .hourcell .hh{color:#c7d6e2;font-size:clamp(16px,4.6vw,19px)}.hourcell.now .hh{color:#5aa9e6;font-weight:800}
@@ -853,23 +861,34 @@ function drawChart(){
   const sr=day.sunrise,ss=day.sunset;
   const dpr=Math.min(2,window.devicePixelRatio||1),w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext("2d");x.scale(dpr,dpr);
-  const L=8,R=w-8,T=34,B=h-40,pw=R-L,ph=B-T;
+  // Same geometry as the Muse curve: the canvas spans the card's
+  // inner width, day/night bands run edge to edge, and hour points
+  // sit at (hour+0.5)/24 inside a small padX inset (16/480 of the
+  // width in Muse) so the 00/23 endpoints never sit on the edge.
+  const padX=w/30,L=padX,R=w-padX,T=34,B=h-40,pw=R-L,ph=B-T;
   const temps=day.hours.map(p=>p.temp);let lo=Math.min(...temps),hi=Math.max(...temps);
   if(selectedDay===0){lo=Math.min(lo,currentData.curTemp);hi=Math.max(hi,currentData.curTemp)}
   if(hi-lo<4){hi+=2;lo-=2}
-  const X=hr=>L+pw*hr/23,Y=t=>T+ph*(1-(t-lo)/(hi-lo));
+  const X=hr=>L+pw*(hr+0.5)/24,Xm=min=>L+pw*min/1440;
+  // Muse-style vertical padding (span expanded ~10% each side) so
+  // the min/max labels sit clear of the band edges and bottom row.
+  const span=hi-lo,Y=t=>T+ph*(1-(t-(lo-span*0.1))/(span*1.2));
   const now=new Date(Date.now()+(currentData.tzShiftMin||0)*60000),nowH=now.getHours()+now.getMinutes()/60;
-  // day/night bands
-  x.fillStyle="#132636";x.fillRect(L,T,pw,ph);
-  if(sr>=0&&ss>sr){x.fillStyle="rgba(245,181,68,.16)";x.fillRect(X(sr/60),T,X(ss/60)-X(sr/60),ph)}
-  x.font="14px sans-serif";x.fillStyle="#93a9ba";
-  x.fillText("☾ 夜晚",L+26,T+20);
-  if(sr>=0){x.fillStyle="#f5b544";x.fillText("☀ 白天",X(sr/60)+16,T+20);
-    x.strokeStyle="#e07b24";x.beginPath();x.moveTo(X(sr/60),T);x.lineTo(X(sr/60),B);x.stroke();
-    x.fillStyle="#f5b544";x.textAlign="center";x.fillText("日出 "+fmtMin(sr),X(sr/60),B+18)}
-  if(ss>=0){x.fillStyle="#93a9ba";x.textAlign="left";x.fillText("夜晚",X(ss/60)+24,T+20);
-    x.strokeStyle="#8a5fc0";x.beginPath();x.moveTo(X(ss/60),T);x.lineTo(X(ss/60),B);x.stroke();
-    x.fillStyle="#c4a6f7";x.textAlign="center";x.fillText("日落 "+fmtMin(ss),X(ss/60),B+18)}
+  // day/night bands, edge to edge across the full card inner width
+  x.fillStyle="#132636";x.fillRect(0,T,w,ph);
+  if(sr>=0&&ss>sr){x.fillStyle="rgba(245,181,68,.16)";x.fillRect(Xm(sr),T,Xm(ss)-Xm(sr),ph)}
+  x.font="14px sans-serif";x.textAlign="center";
+  if(sr>=0&&ss>sr){
+    // ☾/☀ marks centred in their band, like Muse; skipped when a
+    // band is too narrow to hold the label without crowding.
+    if(Xm(sr)>64){x.fillStyle="#93a9ba";x.fillText("☾ 夜晚",Xm(sr)/2,T+20)}
+    if(Xm(ss)-Xm(sr)>84){x.fillStyle="#f5b544";x.fillText("☀ 白天",(Xm(sr)+Xm(ss))/2,T+20)}
+    if(w-Xm(ss)>64){x.fillStyle="#93a9ba";x.fillText("☾ 夜晚",(Xm(ss)+w)/2,T+20)}
+  }else{x.fillStyle="#93a9ba";x.fillText("☾ 夜晚",w/2,T+20)}
+  if(sr>=0){x.strokeStyle="#e07b24";x.beginPath();x.moveTo(Xm(sr),T);x.lineTo(Xm(sr),B);x.stroke();
+    x.fillStyle="#f5b544";x.fillText("日出 "+fmtMin(sr),clamp(Xm(sr),34,w-34),B+18)}
+  if(ss>=0){x.strokeStyle="#8a5fc0";x.beginPath();x.moveTo(Xm(ss),T);x.lineTo(Xm(ss),B);x.stroke();
+    x.fillStyle="#c4a6f7";x.fillText("日落 "+fmtMin(ss),clamp(Xm(ss),34,w-34),B+18)}
   x.textAlign="center";x.fillStyle="#93a9ba";
   for(const hr of[0,6,12,18,23])x.fillText(String(hr).padStart(2,"0"),X(hr),h-4);
   // area + line
@@ -880,20 +899,22 @@ function drawChart(){
   x.fillStyle=ag;x.fill();
   const hiH=day.hours.reduce((a,p)=>p.temp>a.temp?p:a,day.hours[0]);
   const loH=day.hours.reduce((a,p)=>p.temp<a.temp?p:a,day.hours[0]);
-  x.fillStyle="#ff8a5c";x.font="bold 15px sans-serif";x.fillText(hiH.temp+"°",X(hiH.hour),Y(hiH.temp)-10);
-  x.fillStyle="#9fd2f7";x.fillText(loH.temp+"°",X(loH.hour)+4,Y(loH.temp)+18);
+  x.fillStyle="#ff8a5c";x.font="bold 15px sans-serif";x.fillText(hiH.temp+"°",clamp(X(hiH.hour),18,w-18),Y(hiH.temp)-10);
+  x.fillStyle="#9fd2f7";x.fillText(loH.temp+"°",clamp(X(loH.hour)+4,18,w-18),Y(loH.temp)+18);
   const focus=scrubHour!==null?scrubHour:(selectedDay===0?nowH:null);
   if(focus!==null){
     const fh=clamp(Math.round(focus),0,23);
     // The 現在 dot sits at the observed temperature, not the forecast
     // hour's value, matching its label.
     const ft=scrubHour!==null?day.hours[fh].temp:currentData.curTemp;
-    x.strokeStyle="rgba(147,169,186,.8)";x.setLineDash([4,4]);x.beginPath();x.moveTo(X(focus),T);x.lineTo(X(focus),B);x.stroke();x.setLineDash([]);
-    x.fillStyle="#fff";x.beginPath();x.arc(X(focus),Y(ft),6,0,7);x.fill();
+    // Scrub snaps to the hour point; 現在 sits at the exact minute.
+    const fx=scrubHour!==null?X(fh):Xm(nowH*60);
+    x.strokeStyle="rgba(147,169,186,.8)";x.setLineDash([4,4]);x.beginPath();x.moveTo(fx,T);x.lineTo(fx,B);x.stroke();x.setLineDash([]);
+    x.fillStyle="#fff";x.beginPath();x.arc(fx,Y(ft),6,0,7);x.fill();
     x.strokeStyle="#5aa9e6";x.lineWidth=3;x.stroke();
     const label=scrubHour!==null?`${String(fh).padStart(2,"0")}:00 ${ft}°`:`現在 ${currentData.curTemp}°`;
     x.font="bold 15px sans-serif";const tw=x.measureText(label).width+22;
-    const bx=clamp(X(focus)-tw/2,L,R-tw);
+    const bx=clamp(fx-tw/2,2,w-tw-2);
     x.fillStyle="#5aa9e6";x.beginPath();x.roundRect(bx,2,tw,26,13);x.fill();
     x.fillStyle="#fff";x.fillText(label,bx+tw/2,20);
   }
@@ -953,9 +974,9 @@ function render(){
     ${d.windDir>=0?`<span class="dir" style="transform:rotate(${d.windDir}deg)">↓</span>`:""}</span></div>
     <div class="upd">${icon("clock","#93a9ba")}${String(new Date(d.fetchedAt).getHours()).padStart(2,"0")}:${String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0")}</div>
     ${pills.length?`<div class="pills">${pills.join("")}</div>`:""}</section>
-  <section class="panel" id="hourlyPanel"><div class="ptitle"><h2>${day.label} ${day.date} 溫度曲線</h2><span class="hint">按住曲線左右滑，看各時溫度</span></div>
-    <canvas id="chart"></canvas></section>
-  <section class="panel"><div class="ptitle"><h2>${day.label} ${day.date} 逐時預報</h2><span class="hint">↑${day.high}° ↓${day.low}°</span></div>
+  <section class="panel hourly-panel" id="hourlyPanel" aria-label="${day.label} ${day.date} 逐時預報"><div class="ptitle hourly-title"><h2>${day.label} <span class="hdate">${day.date}</span></h2><span class="hint">逐時預報</span></div>
+    <canvas id="chart"></canvas>
+    <div class="chart-hint">按住曲線左右滑，看各時溫度</div>
     <div class="hours">${day.hours.map(p=>`<div class="hourcell ${selectedDay===0&&p.hour<now.getHours()?"past":""} ${selectedDay===0&&p.hour===now.getHours()?"now":""}">
       <div class="hh">${String(p.hour).padStart(2,"0")}</div>${kindIcon(p.kind,hourNight(p.hour))}
       <div class="ht">${p.temp}<sup>°</sup></div>
@@ -1151,8 +1172,10 @@ scrollEl.addEventListener("touchend",e=>{
 scrollEl.addEventListener("touchcancel",()=>{touch=null;scrubHour=null;drawChart()},{passive:true});
 function scrubTo(clientX){
   const cv=$("#chart");if(!cv)return;const r=cv.getBoundingClientRect();
-  const L=8,pw=r.width-16;
-  scrubHour=clamp(Math.round((clientX-r.left-L)/pw*23),0,23);drawChart();
+  // Inverse of drawChart's X(): hour points at (hour+0.5)/24 inside
+  // the padX=w/30 inset, so each hour owns an equal slice of the plot.
+  const padX=r.width/30,pw=r.width-padX*2;
+  scrubHour=clamp(Math.floor((clientX-r.left-padX)/pw*24),0,23);drawChart();
 }
 function bindChart(){
   const cv=$("#chart");if(!cv)return;
