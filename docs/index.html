@@ -1066,7 +1066,7 @@ function render(){
     ${icon("shirt",cloth.color)}<span>${cloth.label}</span>
     <span class="wind">${icon("wind","#2dd4bf")}${d.today.wind<0?"—":d.today.wind}<small>km/h</small>
     ${d.windDir>=0?`<span class="dir" style="transform:rotate(${d.windDir}deg)">↓</span>`:""}</span></div>
-    <div class="upd">${icon("clock","#93a9ba")}${String(new Date(d.fetchedAt).getHours()).padStart(2,"0")}:${String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0")}</div>
+    <div class="upd">${icon("clock","#93a9ba")}更新 ${String(new Date(d.fetchedAt).getHours()).padStart(2,"0")}:${String(new Date(d.fetchedAt).getMinutes()).padStart(2,"0")}</div>
     ${pills.length?`<div class="pills">${pills.join("")}</div>`:""}</section>
   <section class="panel hourly-panel" id="hourlyPanel" aria-label="${day.label} ${day.date} 逐時預報"><div class="ptitle hourly-title"><h2>${day.label} <span class="hdate">${day.date}</span></h2><span class="hint">逐時預報</span></div>
     <canvas id="chart"></canvas>
